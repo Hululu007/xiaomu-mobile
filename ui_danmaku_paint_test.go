@@ -12,6 +12,22 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/danmaku"
 )
 
+func TestDanmakuOverlayFontSizes(t *testing.T) {
+	p := &playerState{vp: videoplayer.State{Ready: true}, dmPrefs: defaultDanmakuPrefs()}
+	p.dmScreen.Reset([]danmaku.Comment{{Mode: 5, Color: 0xffffff, Text: "弹幕"}})
+	tt := ui.NewTester(p.danmakuOverlay, 400, 225)
+	for _, tc := range []struct {
+		setting float64
+		want    float32
+	}{{p.dmPrefs.Size, 18.7}, {16, 13.6}, {30, 25.5}} {
+		p.dmPrefs.Size = tc.setting
+		tt.Frame()
+		if p.dmMeasureSize != tc.want || p.dmLayoutSize != tc.want {
+			t.Errorf("size %g: measured at %g and drawn at %g, want %g", tc.setting, p.dmMeasureSize, p.dmLayoutSize, tc.want)
+		}
+	}
+}
+
 func TestDanmakuPositionStaysFixedWhenControlsToggle(t *testing.T) {
 	p := &playerState{
 		vp:      videoplayer.State{Ready: true, Playing: true, Width: 1280, Height: 720},
