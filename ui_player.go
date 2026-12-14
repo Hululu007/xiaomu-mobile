@@ -5,8 +5,7 @@
 // the center, with 10-second skips beside it and the lock on the right.
 // Danmaku on the stage only toggles once
 // comments are loaded; matching lives on the portrait page and in
-// the landscape drawer. Video goes through the official videoplayer
-// plugin fed by playback.Open. Live channels
+// the landscape drawer. Both players use playback.Open. Live channels
 // use the same stage without episodes, sources or danmaku.
 package main
 
@@ -73,7 +72,7 @@ type playerState struct {
 
 	// Engine wiring.
 	opened       *playback.Opened
-	player       *videoplayer.Player
+	player       videoEngine
 	vp           videoplayer.State
 	bufferAfter  time.Time // zero when playback is not requested
 	bufferSpeed  bufferDownloadSample
@@ -309,16 +308,14 @@ func (s *shell) openEpisode(p *playerState, keepStartPosition bool) {
 	})
 }
 
-// startEngine creates the videoplayer for one opened stream. On
-// desktops the plugin reports ErrUnsupported — the page then shows
-// the unsupported line instead of a black stage.
+// startEngine creates one player per opened stream.
 func (s *shell) startEngine(p *playerState, opened *playback.Opened) {
 	if s.win == nil {
 		p.openErr = "播放器还没准备好"
 		return
 	}
 	autoplay := !s.playbackInactive && !p.backgroundPaused
-	player, err := videoplayer.New(s.win, opened.URL, videoplayer.Options{AutoPlay: autoplay})
+	player, err := openVideo(s.win, opened.URL, autoplay)
 	if err != nil {
 		if errors.Is(err, errors.ErrUnsupported) {
 			p.openErr = "这个设备上播放器还用不了，在手机上打开试试"
@@ -327,6 +324,10 @@ func (s *shell) startEngine(p *playerState, opened *playback.Opened) {
 		}
 		return
 	}
+	s.attachEngine(p, player, autoplay)
+}
+
+func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) {
 	p.player = player
 	if autoplay {
 		p.bufferAfter = time.Now().Add(playerStartBufferDelay)
@@ -343,6 +344,18 @@ func (s *shell) startEngine(p *playerState, opened *playback.Opened) {
 		if s.player != p || p.player != player || p.closing {
 			return
 		}
+		// A loadfile command can succeed before the demuxer opens the stream.
+		// Fall back once, before playback starts, without reopening the session.
+		_, system := player.(*systemVideo)
+		if !system && st.Error != "" && !p.vp.Ready && p.opened != nil {
+			play := p.playRequested() && !s.playbackInactive && !p.backgroundPaused
+			player.Destroy()
+			p.player = nil
+			if fallback, err := openSystemVideo(win, p.opened.URL, play); err == nil {
+				s.attachEngine(p, fallback, play)
+				return
+			}
+		}
 		// Android can accept Pause only after preparation, which also starts autoplay.
 		if st.Playing && (!p.playRequested() || s.playbackInactive) {
 			if p.backgroundPaused {
@@ -354,7 +367,7 @@ func (s *shell) startEngine(p *playerState, opened *playback.Opened) {
 			return
 		}
 		// A play request made while Android was preparing could not start it.
-		if !p.vp.Ready && st.Ready && !st.Playing && p.playRequested() && !s.playbackInactive {
+		if system && !p.vp.Ready && st.Ready && !st.Playing && p.playRequested() && !s.playbackInactive {
 			player.Play()
 		}
 		now := time.Now()
@@ -362,7 +375,7 @@ func (s *shell) startEngine(p *playerState, opened *playback.Opened) {
 		if st.Playing && !prev.Playing && p.playRequested() && !s.playbackInactive && p.rate > 0 && p.rate != 1 {
 			player.SetRate(p.rate)
 		}
-		if st.Ready && !prev.Ready && !p.live {
+		if system && st.Ready && !prev.Ready && !p.live {
 			go logging.Guard("prepareResumeFrame", prepareResumeFrame)
 		}
 		wasBuffering := p.playRequested() && !p.bufferAfter.IsZero() && !now.Before(p.bufferAfter)
@@ -528,8 +541,8 @@ func (s *shell) closePlayer() {
 		p.resumeLookupCancel()
 	}
 	if p.player != nil && p.recorder != nil && p.vp.Ready && p.vp.Error == "" && p.canRecordPosition() &&
-		p.vp.Position > 0 && !p.vp.Ended && mygo.Native("playbackcontrols").Available() {
-		recorder := p.recorder
+		p.vp.Position > 0 && !p.vp.Ended {
+		recorder, player := p.recorder, p.player
 		width, height := p.vp.Width, p.vp.Height
 		go logging.Guard("closePlayer", func() {
 			var frame []byte
@@ -541,7 +554,7 @@ func (s *shell) closePlayer() {
 					s.finishClosePlayer(p, frame)
 				}
 			})
-			frame = captureResumeFrame(width, height)
+			frame = player.resumeFrame(width, height)
 		})
 		return
 	}
@@ -781,7 +794,7 @@ func playerScrims(c *ui.Context) {
 }
 
 func playerVideo(c *ui.Context, p *playerState, width, height float32) {
-	video := ui.WebView(c, p.player).PassThrough()
+	video := p.player.view(c).PassThrough()
 	// Native video is composited through its view. Keep the letterbox in the
 	// painted stage so it uses the player's black background.
 	rect := fitRect(ui.Rect{W: width, H: height}, p.vp.Width, p.vp.Height)

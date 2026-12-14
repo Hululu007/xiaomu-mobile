@@ -56,7 +56,7 @@ func (p *playerState) reanchorPlayback(now time.Time) {
 }
 
 // syncPlaybackClock phase-locks the interpolated danmaku clock to periodic
-// AVPlayer / MediaPlayer state reports without backward steps or 4Hz jerks.
+// player state reports without backward steps or visible jumps.
 // It returns true when the clock jumped (start/resume/seek) and callers
 // should wake up any sleeping danmaku timer immediately.
 func (p *playerState) syncPlaybackClock(prev, st videoplayer.State, now time.Time) bool {

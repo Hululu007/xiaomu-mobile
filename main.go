@@ -94,6 +94,15 @@ func main() {
 			BackgroundColor: appBackground,
 			Content:         ui.View(sh.view),
 		})
+		sh.win.OnClosed(func() {
+			if p := sh.player; p != nil {
+				sh.player = nil
+				if p.cancel != nil {
+					p.cancel()
+				}
+				sh.teardownEngine(p)
+			}
+		})
 		sh.loadHome()
 	})
 	if err := mygo.App.Run(); err != nil {
