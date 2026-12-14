@@ -3,8 +3,9 @@ set -eu
 
 cd "$(dirname "$0")/.."
 project_dir=$PWD
-go mod download github.com/egoist/mygo
+go mod download github.com/egoist/mygo github.com/arixbit/mygo-player
 mygo_dir=$(go list -m -f '{{.Dir}}' github.com/egoist/mygo)
+player_dir=$(go list -m -f '{{.Dir}}' github.com/arixbit/mygo-player)
 toolchain=$(go env GOVERSION)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -19,8 +20,13 @@ chmod -R u+w "$work/source"
     GOTOOLCHAIN="$toolchain" go build -o "$work/mygo" ./cmd/mygo
 )
 
-# Build the app against the same copy without editing go.mod or go.sum.
+# Gradle requires a writable native project. Leave the module cache read-only.
+cp -R "$player_dir" "$work/player"
+chmod -R u+w "$work/player"
+
+# Build against the temporary copies without editing go.mod or go.sum.
 cp go.mod "$work/app.mod"
 cp go.sum "$work/app.sum"
-go mod edit -modfile="$work/app.mod" -replace="github.com/egoist/mygo=$work/source"
+go mod edit -modfile="$work/app.mod" -replace="github.com/egoist/mygo=$work/source" \
+    -replace="github.com/arixbit/mygo-player=$work/player"
 GOFLAGS="${GOFLAGS:+$GOFLAGS }-modfile=$work/app.mod" "$work/mygo" "$@"

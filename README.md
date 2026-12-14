@@ -104,7 +104,7 @@ CI 已能构建 iOS 模拟器版本。真机 IPA 将在免费账号自签、安�
 
 欢迎通过 [Issues](https://github.com/arixbit/xiaomu-mobile/issues) 反馈问题，也欢迎提交 PR。报告问题时请写明手机型号、系统版本和复现步骤，省略配置地址、账号和其他凭证。
 
-移动版用 Go 和 [MyGo](https://github.com/egoist/mygo) 构建界面与安装包，播放由 MyGo 官方 videoplayer 插件驱动，媒体请求经本机代理转发。JS 规则由 Goja 执行，Android 的 jar 蜘蛛通过 Kotlin 桥接。
+移动版用 Go 和 [MyGo](https://github.com/egoist/mygo) 构建界面与安装包。iOS 和 Android 优先使用 [mygo-player](https://github.com/arixbit/mygo-player)（libmpv），初始化或打开媒体失败时回退到系统播放器。两种播放器的媒体请求都经本机代理转发。JS 规则由 Goja 执行，Android 的 jar 蜘蛛通过 Kotlin 桥接。
 
 ```sh
 go install github.com/egoist/mygo/cmd/mygo@v0.11.1
