@@ -1827,7 +1827,9 @@ func (p *playerState) danmakuOverlay(c *ui.Context) {
 			picture := fitRect(r, p.vp.Width, p.vp.Height)
 			prefs := p.dmPrefs
 			area := danmakuAreaRect(picture, r, float32(prefs.Area), prefs.ProtectSubtitle)
-			size := float32(prefs.Size)
+			// Scale the overlay only so saved sizes keep their preset and slider position.
+			const mobileFontScale = 0.85
+			size := float32(prefs.Size * mobileFontScale)
 			if area.W <= 0 || area.H < size*1.4 {
 				return
 			}
