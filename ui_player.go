@@ -1621,7 +1621,7 @@ func (s *shell) danmakuMatchBody(c *ui.Context, p *playerState, landscape bool) 
 	s.danmakuDensityRow(c, p)
 	s.danmakuSizeRow(c, p)
 	if !landscape {
-		danmakuValueRow(c, "不透明度", fmt.Sprintf("%d%%", int(p.dmPrefs.Opacity*100+0.5)))
+		s.danmakuOpacityRow(c, p)
 		offset := clampDanmakuOffset(time.Duration(p.dmOffset * float64(time.Second)))
 		danmakuValueRow(c, "延迟偏移", fmt.Sprintf("%.1fs", offset.Seconds()))
 	}
@@ -1726,6 +1726,31 @@ func (s *shell) danmakuSizeRow(c *ui.Context, p *playerState) {
 	danmakuSegmentedRow(c, "字号", []string{"小", "中", "大"}, idx, func(i int) {
 		p.dmPrefs.Size = sizes[i]
 		s.saveSetting(app.SettingDanmakuSize, p.dmPrefs.Size)
+	})
+}
+
+func (s *shell) danmakuOpacityRow(c *ui.Context, p *playerState) {
+	ui.Row(c).FillWidth().Padding(6, 0).Gap(12).AlignItems(ui.Center).
+		BorderWidth(0, 0, 1, 0).BorderColor(ui.RGBA(255, 255, 255, 0.06)).Children(func() {
+		ui.Text(c, "不透明度").FontSize(12.5).TextColor(colMuted).Shrink(0)
+		percent := p.dmPrefs.Opacity * 100
+		slider := ui.StepSlider(c, &percent, 10, 100, 1).Label("弹幕不透明度").Grow(1).Basis(0).MinWidth(0)
+		// Preview while dragging. A canceled touch ends without a click or drag release.
+		saved := ui.Local(slider, "saved", func() float64 { return p.dmPrefs.Opacity })
+		changed := slider.Changed()
+		if changed {
+			p.dmPrefs.Opacity = percent / 100
+		}
+		if _, held := slider.PressedButton(); !held && p.dmPrefs.Opacity != *saved {
+			if _, _, released := slider.DragEnded(); released || slider.Clicked() || changed {
+				*saved = p.dmPrefs.Opacity
+				s.saveSetting(app.SettingDanmakuOpacity, p.dmPrefs.Opacity)
+			} else {
+				p.dmPrefs.Opacity = *saved
+			}
+		}
+		ui.Text(c, fmt.Sprintf("%.0f%%", p.dmPrefs.Opacity*100)).FontSize(12.5).TextColor(colText).
+			Width(38).Shrink(0).TextAlign(ui.End)
 	})
 }
 

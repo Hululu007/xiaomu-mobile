@@ -16,6 +16,7 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
 	"github.com/arixbit/xiaomu-mobile/internal/danmaku"
 	"github.com/arixbit/xiaomu-mobile/internal/douban"
+	"github.com/arixbit/xiaomu-mobile/internal/store"
 )
 
 func TestDetailPosterFadesAndFillsOneScreen(t *testing.T) {
@@ -669,6 +670,53 @@ func TestPortraitDanmakuSheetLayoutAndDismissal(t *testing.T) {
 	tt.Key(0, ui.KeyBack)
 	if s.player.panel != panelNone {
 		t.Fatal("system back did not dismiss the sheet")
+	}
+}
+
+func TestPortraitDanmakuOpacitySlider(t *testing.T) {
+	db, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	s := fakeShell()
+	s.svc = app.NewService(&app.App{Store: db})
+	s.serversRead = true
+	s.player = &playerState{title: "示例影片", panel: panelDanmaku, dmPrefs: defaultDanmakuPrefs()}
+	tt := ui.NewTester(s.view, 320, 800)
+	r, ok := tt.Find("弹幕不透明度")
+	if !ok || !tt.HasText("85%") {
+		t.Fatal("expected an opacity slider with the default percentage")
+	}
+	x, y := r.X+r.W/2, r.Y+r.H/2
+	synctest.Test(t, func(t *testing.T) {
+		tt.FingerDown(r.X+r.W-1, y)
+		if !tt.HasText("100%") {
+			t.Fatal("the end of the track should be fully opaque")
+		}
+		tt.FingerCancel()
+		if s.player.dmPrefs.Opacity != danmakuDefaultOpacity || !tt.HasText("85%") {
+			t.Fatal("cancel should restore the previous opacity")
+		}
+		tt.FingerDown(r.X+1, y)
+		if !tt.HasText("10%") {
+			t.Fatal("the start of the track should keep comments visible")
+		}
+		tt.FingerMove(x, y)
+		if s.player.dmPrefs.Opacity != 0.55 || !tt.HasText("55%") {
+			t.Fatalf("opacity during drag = %v", s.player.dmPrefs.Opacity)
+		}
+		synctest.Wait()
+		if found, err := db.GetSetting(app.SettingDanmakuOpacity, nil); err != nil || found {
+			t.Fatalf("unexpected save during drag: found=%v err=%v", found, err)
+		}
+		tt.FingerUp(x, y)
+		synctest.Wait()
+	})
+	var next playerState
+	s.loadDanmakuPrefs(&next)
+	if next.dmPrefs.Opacity != 0.55 {
+		t.Fatalf("reloaded opacity = %v", next.dmPrefs.Opacity)
 	}
 }
 
