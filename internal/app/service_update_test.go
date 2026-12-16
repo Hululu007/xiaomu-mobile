@@ -114,8 +114,33 @@ func TestCheckUpdateNoAPKAssetFallsBackToReleasePage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !info.HasUpdate || info.DownloadURL != info.ReleaseURL {
+	if !info.HasUpdate || info.HasPackage || info.DownloadURL != info.ReleaseURL {
 		t.Fatalf("info = %+v, want HasUpdate with DownloadURL = release page", info)
+	}
+}
+
+func TestAvailableUpdateByPlatform(t *testing.T) {
+	var releases []ghRelease
+	if err := json.Unmarshal([]byte(`[
+		{"tag_name":"v99.3.0","assets":[{"name":"xiaomu.ipa","browser_download_url":""}]},
+		{"tag_name":"v99.2.0","html_url":"https://example.com/new","assets":[
+			{"name":"xiaomu.APK","browser_download_url":"https://example.com/new.apk"}]},
+		{"tag_name":"v99.1.0","html_url":"https://example.com/both","assets":[
+			{"name":"xiaomu.apk","browser_download_url":"https://example.com/both.apk"},
+			{"name":"xiaomu.ipa","browser_download_url":"https://example.com/both.ipa"}]}
+	]`), &releases); err != nil {
+		t.Fatal(err)
+	}
+	android := availableUpdate(releases, "android")
+	if !android.HasPackage || android.LatestVersion != "99.2.0" || android.DownloadURL != "https://example.com/new.apk" {
+		t.Fatalf("expected newest Android package, got %+v", android)
+	}
+	ios := availableUpdate(releases, "ios")
+	if !ios.HasPackage || ios.LatestVersion != "99.1.0" || ios.ReleaseURL != "https://example.com/both" {
+		t.Fatalf("expected newest release containing an IPA, got %+v", ios)
+	}
+	if info := availableUpdate(releases[:2], "ios"); info.HasPackage {
+		t.Fatalf("APK or missing download URL should not advertise an IPA: %+v", info)
 	}
 }
 

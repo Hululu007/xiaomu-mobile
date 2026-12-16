@@ -192,7 +192,7 @@ func (s *shell) tabBar() {
 	if bottom > 120 { // keyboard up
 		return
 	}
-	if (s.tab == tabSettings && (s.settings.sheet != setSheetNone || s.settings.panOpen || s.media != nil)) ||
+	if (s.tab == tabSettings && (s.settings.sheet != setSheetNone || s.settings.panOpen || s.settings.aboutOpen || s.media != nil)) ||
 		(s.tab == tabLive && s.live.importOpen) {
 		return
 	}
@@ -289,6 +289,9 @@ func (s *shell) goBack() {
 		s.closePanLogin()
 	case s.settings.sheet == setSheetUpdate:
 		s.dismissUpdateSheet()
+	case s.settings.aboutOpen:
+		s.settings.aboutOpen = false
+		s.settings.notice = ""
 	case s.settings.panOpen:
 		s.settings.panOpen = false
 	case s.live.importOpen:

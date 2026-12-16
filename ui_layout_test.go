@@ -1367,37 +1367,117 @@ func TestSettingsDisclaimerSitsAboveTabBar(t *testing.T) {
 	}
 }
 
-func TestAboutSettingsShowsTemporaryHint(t *testing.T) {
+func TestAboutSettingsShowsCurrentVersionAndReturns(t *testing.T) {
 	s := fakeShell()
 	s.tab = tabSettings
 	tt := ui.NewTester(s.view, 320, 700)
 	tt.SetInsets(24, 0, 24, 0)
-	footer, _ := tt.Find("免责声明")
-	if tt.HasText(aboutMessage) {
-		t.Fatal("about hint should be hidden initially")
+	if !tt.HasExactText("当前 v" + appVersion) {
+		t.Fatal("settings should show the installed version before any update check")
 	}
 	if err := tt.Click("关于小幕"); err != nil {
 		t.Fatal(err)
 	}
-	hint, ok := tt.Find(aboutMessage)
-	tab, tabOK := tt.Find("设置")
-	if !ok || !tabOK || hint.X < 16 || hint.X+hint.W > 304 || hint.Y+hint.H >= tab.Y {
-		t.Fatalf("about hint should fit above navigation: hint %+v, tab %+v", hint, tab)
+	tt.Advance(3 * time.Second)
+	for _, label := range []string{"当前版本 v" + appVersion, "检查更新", "更新日志", "项目源码", "问题反馈"} {
+		if !tt.HasExactText(label) {
+			t.Errorf("about page missing %q", label)
+		}
 	}
-	if after, ok := tt.Find("免责声明"); !ok || after != footer {
-		t.Fatal("about hint should leave the footer in place")
+	if tt.HasExactText("主页") {
+		t.Fatal("tab bar should not cover About")
 	}
-	tt.Advance(2 * time.Second)
-	if err := tt.Click("关于小幕"); err != nil {
+	tt.Resize(320, 480)
+	tt.Scroll(ui.Point{X: 160, Y: 250}, 0, 1400)
+	if r, ok := tt.Find("问题反馈"); !ok || r.Y < 24 || r.Y+r.H > 456 {
+		t.Fatalf("feedback should be reachable on a short screen: %+v", r)
+	}
+	if err := tt.Click("返回"); err != nil || !tt.HasExactText("影视源") {
+		t.Fatalf("back should return to settings: %v", err)
+	}
+}
+
+func TestUpdateBadgeAndAboutShareRelease(t *testing.T) {
+	s := fakeShell()
+	s.tab = tabSettings
+	s.settings.notice = "已有的设置提示"
+	info := app.UpdateInfo{HasUpdate: true, HasPackage: true, LatestVersion: "9.9.9", Notes: "新版说明"}
+	s.finishUpdateCheck(info, nil, false)
+	if s.settings.sheet != setSheetNone || s.settings.notice != "已有的设置提示" {
+		t.Fatal("background check interrupted settings")
+	}
+	tt := ui.NewTester(s.view, 320, 700)
+	tt.SetInsets(24, 0, 24, 0)
+	const badge = "有新版 v9.9.9"
+	if !tt.HasExactText(badge) || !tt.HasExactText("当前 v"+appVersion) {
+		t.Fatal("new and installed versions should be distinguishable")
+	}
+	if err := tt.Click("检查更新"); err != nil || !tt.HasExactText("新版说明") {
+		t.Fatalf("open release details: %v", err)
+	}
+	tt.Key(0, ui.KeyBack)
+	if !tt.HasExactText(badge) || tt.HasExactText("新版说明") {
+		t.Fatal("dismissing details should keep the update badge")
+	}
+	if err := tt.Click("关于小幕"); err != nil || !tt.HasExactText(badge) {
+		t.Fatalf("about page should show the same available update: %v", err)
+	}
+	if err := tt.Click("检查更新"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Advance(time.Second)
-	if !tt.HasText(aboutMessage) {
-		t.Fatal("tapping again should restart the hint timeout")
+	tt.Key(0, ui.KeyBack)
+	if !tt.HasExactText("当前版本 v"+appVersion) || s.settings.sheet != setSheetNone {
+		t.Fatal("closing the sheet should return to About")
 	}
-	tt.Advance(2 * time.Second)
-	if tt.HasText(aboutMessage) {
-		t.Fatal("about hint should disappear automatically")
+	tt.Key(0, ui.KeyBack)
+	if !tt.HasExactText("影视源") || !tt.HasExactText(badge) {
+		t.Fatal("back from About should restore settings and badge")
+	}
+}
+
+func TestSettingsUpdateResults(t *testing.T) {
+	s := fakeShell()
+	s.tab = tabSettings
+	s.settings.checkingUpdate = true
+	tt := ui.NewTester(s.view, 390, 844)
+	if !tt.HasExactText("检查中…") {
+		t.Fatal("missing check progress")
+	}
+	finish := func(info app.UpdateInfo, err error, want string) {
+		t.Helper()
+		s.finishUpdateCheck(info, err, false)
+		s.refresh()
+		tt.Frame()
+		if s.settings.checkingUpdate || !tt.HasExactText(want) || tt.HasText("有新版") {
+			t.Fatalf("expected %q, got %v", want, tt.Texts())
+		}
+	}
+	finish(app.UpdateInfo{}, context.DeadlineExceeded, "检查失败，重试")
+	finish(app.UpdateInfo{}, nil, "暂无版本信息")
+	finish(app.UpdateInfo{HasUpdate: true, LatestVersion: "9.9.9"}, nil, "暂无适用安装包")
+	finish(app.UpdateInfo{LatestVersion: appVersion}, nil, "已是最新版本")
+	s.settings.sheet = setSheetPlayback
+	s.finishUpdateCheck(app.UpdateInfo{HasUpdate: true, HasPackage: true, LatestVersion: "9.9.9"}, nil, true)
+	if s.settings.sheet != setSheetPlayback {
+		t.Fatal("a late check should not replace a different sheet")
+	}
+}
+
+func TestManualUpdateWithoutPackageOpensReleaseOnly(t *testing.T) {
+	s := fakeShell()
+	s.tab = tabSettings
+	const release = "https://example.com/releases/v9.9.9"
+	s.finishUpdateCheck(app.UpdateInfo{
+		HasUpdate: true, LatestVersion: "9.9.9", ReleaseURL: release, DownloadURL: release,
+	}, nil, true)
+	tt := ui.NewTester(s.view, 390, 844)
+	if !tt.HasExactText("查看发布页") || !tt.HasText("暂未提供适用于本机的安装包") ||
+		tt.HasExactText("下载并安装") || tt.HasExactText("去下载") {
+		t.Fatalf("expected only a link to the release page: %v", tt.Texts())
+	}
+	tt.Key(0, ui.KeyBack)
+	if !tt.HasExactText("暂无适用安装包") || tt.HasText("有新版") {
+		t.Fatal("unavailable package should not be advertised after dismissing the sheet")
 	}
 }
 

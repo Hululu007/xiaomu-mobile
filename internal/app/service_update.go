@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -25,6 +26,7 @@ const updateLatestURL = "https://api.github.com/repos/arixbit/xiaomu-mobile/rele
 // UpdateInfo is the result of a CheckUpdate call.
 type UpdateInfo struct {
 	HasUpdate     bool
+	HasPackage    bool   // release includes an installer for this platform
 	LatestVersion string // release tag without the leading "v"
 	Notes         string // release body, may be empty
 	DownloadURL   string // APK direct link, or the release page when no APK asset
@@ -42,9 +44,8 @@ type ghRelease struct {
 	} `json:"assets"`
 }
 
-// CheckUpdate fetches the latest GitHub release and compares its
-// tag with Version. Network and API failures return an error; the
-// UI turns that into a human message.
+// CheckUpdate compares published GitHub releases with Version.
+// Network and API failures return an error for the UI to report.
 func (s *Service) CheckUpdate(ctx context.Context) (UpdateInfo, error) {
 	url := s.updateURL
 	if url == "" {
@@ -69,31 +70,52 @@ func (s *Service) CheckUpdate(ctx context.Context) (UpdateInfo, error) {
 	if err := json.NewDecoder(resp.Body).Decode(&releases); err != nil {
 		return UpdateInfo{}, err
 	}
-	var rel ghRelease
-	latest := ""
-	for _, candidate := range releases {
-		version := strings.TrimPrefix(strings.TrimSpace(candidate.TagName), "v")
-		if candidate.Draft || !numericReleaseVersion(version) {
+	return availableUpdate(releases, runtime.GOOS), nil
+}
+
+// A newer release for just one platform must not hide an available
+// update for the other. Keep the release page as a manual fallback.
+func availableUpdate(releases []ghRelease, platform string) UpdateInfo {
+	suffix := ".apk"
+	if platform == "ios" {
+		suffix = ".ipa"
+	}
+	var latest, available UpdateInfo
+	for _, rel := range releases {
+		version := strings.TrimPrefix(strings.TrimSpace(rel.TagName), "v")
+		if rel.Draft || !numericReleaseVersion(version) {
 			continue
 		}
-		if latest == "" || compareVersions(version, latest) > 0 {
-			rel, latest = candidate, version
+		info := UpdateInfo{
+			HasUpdate:     compareVersions(version, Version) > 0,
+			LatestVersion: version,
+			Notes:         rel.Body,
+			DownloadURL:   rel.HTMLURL,
+			ReleaseURL:    rel.HTMLURL,
+		}
+		for _, a := range rel.Assets {
+			if a.BrowserDownloadURL == "" {
+				continue
+			}
+			name := strings.ToLower(a.Name)
+			if strings.HasSuffix(name, ".apk") && info.DownloadURL == rel.HTMLURL {
+				info.DownloadURL = a.BrowserDownloadURL
+			}
+			if strings.HasSuffix(name, suffix) {
+				info.HasPackage = true
+			}
+		}
+		if latest.LatestVersion == "" || compareVersions(version, latest.LatestVersion) > 0 {
+			latest = info
+		}
+		if info.HasUpdate && info.HasPackage && compareVersions(version, available.LatestVersion) > 0 {
+			available = info
 		}
 	}
-	info := UpdateInfo{
-		HasUpdate:     compareVersions(latest, Version) > 0,
-		LatestVersion: latest,
-		Notes:         rel.Body,
-		DownloadURL:   rel.HTMLURL,
-		ReleaseURL:    rel.HTMLURL,
+	if available.HasUpdate {
+		return available
 	}
-	for _, a := range rel.Assets {
-		if strings.HasSuffix(strings.ToLower(a.Name), ".apk") && a.BrowserDownloadURL != "" {
-			info.DownloadURL = a.BrowserDownloadURL
-			break
-		}
-	}
-	return info, nil
+	return latest
 }
 
 func numericReleaseVersion(version string) bool {

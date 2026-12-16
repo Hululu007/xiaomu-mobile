@@ -18,7 +18,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -36,7 +35,6 @@ import (
 const appVersion = app.Version
 
 const (
-	aboutMessage      = "小幕只是播放器，不提供任何内容"
 	disclaimerText    = "小幕只是播放器。它不提供、不收录、不分发任何影视内容。\n配置和规则由使用者自己提供，使用后果也由使用者自己承担。"
 	disclaimerPrivacy = "本软件完全开源、免费使用；\n小幕不收集数据。登录或播放时会连接你选择的服务器。"
 )
@@ -92,11 +90,12 @@ type settingsState struct {
 	quality        int
 	autoNext       bool
 
-	aboutUntil time.Time
-	notice     string
+	aboutOpen bool
+	notice    string
 
 	checkingUpdate bool
-	update         *app.UpdateInfo // latest check result with an update; nil = none
+	checkFailed    bool
+	update         *app.UpdateInfo // last successful check, retained when the sheet closes
 	updateCtx      context.Context // identifies the active download, including queued UI callbacks
 	updateProgress int             // 0–100 while downloading; negative when the size is unknown
 	updateCancel   func()
@@ -192,9 +191,12 @@ func (s *shell) settingsView() {
 	if !s.settings.started {
 		s.settings.started = true
 		s.loadSettings()
+		s.startUpdateCheck(false)
 	}
 	ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
-		if s.settings.panOpen {
+		if s.settings.aboutOpen {
+			s.aboutPage()
+		} else if s.settings.panOpen {
 			s.panPage()
 		} else {
 			ui.Dynamic(s.settingsMain)
@@ -256,13 +258,6 @@ func (s *shell) settingsMain() {
 			})
 		})
 	})
-	if c.Now().Before(s.settings.aboutUntil) {
-		ui.OnCleanup(c.After(s.settings.aboutUntil.Sub(c.Now()), s.refresh))
-		bg, border := floatingChrome()
-		ui.Column().Key("about-toast").Style(style.Position(style.Absolute), style.Left(16), style.Right(16), style.Bottom(110), style.Align(style.Center)).PassThrough(true).Children(func() {
-			ui.Text(aboutMessage).Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(colText), style.TextAlign(style.Center), style.MaxWidth(style.Percent(100)), style.Padding(8, 16), style.Background(bg), style.BorderWidth(1), style.BorderColor(border), style.Radius(999)).PassThrough(true)
-		})
-	}
 }
 
 func (s *shell) brandBlock() {
@@ -282,12 +277,19 @@ func menuCard(body func()) {
 // menuRow is one prototype .mi line: icon, label, optional right
 // status, ›. The caller handles the tap.
 func menuRow(icon iconDraw, label, right string) ui.Element {
+	return menuStatusRow(icon, label, right, false)
+}
+
+func menuStatusRow(icon iconDraw, label, right string, highlight bool) ui.Element {
 	row := ui.Row().Style(style.Width(style.Fill), style.Padding(14, 16), style.Gap(12), style.Align(style.Center))
 	row.Children(func() {
 		iconBox(20, colText, icon)
 		ui.Text(label).Style(style.FontSize(15), style.TextColor(colText), style.Grow(1), style.Basis(0), style.SingleLine(true), style.MaxLines(1))
 		if right != "" {
-			ui.Text(right).Style(style.FontSize(12), style.TextColor(colMuted), style.MaxWidth(style.Percent(45)), style.SingleLine(true), style.MaxLines(1), style.NoShrink(true))
+			status := ui.Text(right).Style(style.FontSize(12), style.TextColor(colMuted), style.MaxWidth(style.Percent(45)), style.SingleLine(true), style.MaxLines(1), style.NoShrink(true))
+			if highlight {
+				status.Style(style.TextColor(colAccentLt), style.FontWeight(style.Bold), style.Background(colAccentSft), style.Radius(999), style.Padding(4, 9))
+			}
 		}
 		ui.Text("›").Style(style.FontSize(16), style.TextColor(colFaint), style.NoShrink(true))
 	})
@@ -295,7 +297,6 @@ func menuRow(icon iconDraw, label, right string) ui.Element {
 }
 
 func (s *shell) settingsMenus() {
-	c := ui.Current()
 	menuCard(func() {
 		total := 0
 		for _, n := range s.settings.siteCounts {
@@ -333,17 +334,11 @@ func (s *shell) settingsMenus() {
 			s.settings.sheet = setSheetPlayback
 		}))
 		divider(colLineSoft)
-		updateRight := ""
-		if s.settings.checkingUpdate {
-			updateRight = "检查中…"
-		}
-		menuRow(iconRefresh, "检查更新", updateRight).OnClick(s.action(func() {
-			s.startUpdateCheck()
-		}))
+		s.updateRow()
 		divider(colLineSoft)
-		menuRow(iconInfo, "关于小幕", "").OnClick(s.action(func() {
-			s.settings.aboutUntil = c.Now().Add(2500 * time.Millisecond)
-			c.Announce(aboutMessage)
+		menuRow(iconInfo, "关于小幕", "当前 v"+appVersion).OnClick(s.action(func() {
+			s.settings.notice = ""
+			s.settings.aboutOpen = true
 		}))
 	})
 }
@@ -949,31 +944,64 @@ func (s *shell) panAuthorizationResult(state app.PanProviderState, ok, rejected 
 
 // --- 检查更新 ---
 
-// startUpdateCheck asks the service for the latest release off the
-// UI goroutine: an update opens the update sheet, anything else
-// lands in the notice line in plain words.
-func (s *shell) startUpdateCheck() {
+func (s *shell) updateRow() {
+	info := s.settings.update
+	available := info != nil && info.HasUpdate && info.HasPackage
+	status := ""
+	switch {
+	case s.settings.checkingUpdate:
+		status = "检查中…"
+	case available:
+		status = "有新版 v" + info.LatestVersion
+	case s.settings.checkFailed:
+		status = "检查失败，重试"
+	case info != nil && info.HasUpdate:
+		status = "暂无适用安装包"
+	case info != nil && info.LatestVersion == "":
+		status = "暂无版本信息"
+	case info != nil:
+		status = "已是最新版本"
+	}
+	menuStatusRow(iconRefresh, "检查更新", status, available).Disabled(s.settings.checkingUpdate).OnClick(s.action(func() {
+		s.settings.notice = ""
+		if available {
+			s.settings.sheet = setSheetUpdate
+			return
+		}
+		s.startUpdateCheck(true)
+	}))
+}
+
+// The first visit checks silently. A manual check can open details only
+// if the user is still on the page that requested them.
+func (s *shell) startUpdateCheck(manual bool) {
 	if s.settings.checkingUpdate {
 		return
 	}
 	s.settings.checkingUpdate = true
-	s.settings.notice = ""
-	go logging.Guard("startUpdateCheck", func() {
-		info, err := s.svc.CheckUpdate(context.Background())
-		s.update(func() {
-			s.settings.checkingUpdate = false
-			if err != nil {
-				s.settings.notice = "检查失败，稍后再试"
-				return
-			}
-			if !info.HasUpdate {
-				s.settings.notice = "已是最新版本（" + appVersion + "）"
-				return
-			}
-			s.settings.update = &info
-			s.settings.sheet = setSheetUpdate
-		})
-	})
+	about := s.settings.aboutOpen
+	go func() {
+		var info app.UpdateInfo
+		var err error
+		defer func() {
+			s.update(func() { s.finishUpdateCheck(info, err, manual && about == s.settings.aboutOpen) })
+		}()
+		defer logging.Recover("startUpdateCheck", &err)
+		info, err = s.svc.CheckUpdate(context.Background())
+	}()
+}
+
+func (s *shell) finishUpdateCheck(info app.UpdateInfo, err error, showDetails bool) {
+	s.settings.checkingUpdate = false
+	s.settings.checkFailed = err != nil
+	if err != nil {
+		return
+	}
+	s.settings.update = &info
+	if showDetails && info.HasUpdate && s.tab == tabSettings && s.settings.sheet == setSheetNone &&
+		!s.settings.panOpen && s.media == nil && s.scan == nil {
+		s.settings.sheet = setSheetUpdate
+	}
 }
 
 func (s *shell) updateSheet() {
@@ -997,7 +1025,9 @@ func (s *shell) updateSheet() {
 			ui.Text(s.settings.notice).Style(style.FontSize(13), style.TextColor(colAccentLt), style.LineHeight(1.5))
 		}
 		hint := "下载后按系统提示安装。"
-		if inApp {
+		if !info.HasPackage {
+			hint = "这个版本暂未提供适用于本机的安装包。"
+		} else if inApp {
 			hint = "下载完成后会打开系统安装，确认后覆盖当前版本。第一次需要允许小幕安装应用。"
 		} else if runtime.GOOS == "ios" {
 			hint = "请在发布页的附件中查找 .ipa 文件，下载后需重新自签才能安装。"
@@ -1020,7 +1050,7 @@ func (s *shell) updateActionLabel(info *app.UpdateInfo) string {
 	if canInstallInApp() && info != nil && app.DirectAPK(info.DownloadURL) {
 		return "下载并安装"
 	}
-	if runtime.GOOS == "ios" {
+	if runtime.GOOS == "ios" || (info != nil && info.DownloadURL == info.ReleaseURL) {
 		return "查看发布页"
 	}
 	return "去下载"
