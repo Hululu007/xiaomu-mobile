@@ -14,6 +14,8 @@ import (
 	mpv "github.com/arixbit/mygo-player"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/videoplayer"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 )
 
 func TestMPVPlaybackState(t *testing.T) {
@@ -45,6 +47,53 @@ func TestMPVPlaybackState(t *testing.T) {
 	}
 }
 
+type testMPVSurface struct {
+	paused bool
+	writes [][2]string
+}
+
+func (p *testMPVSurface) Snapshot() mpv.Snapshot { return mpv.Snapshot{Paused: p.paused} }
+func (p *testMPVSurface) SetPropertyString(key, value string) error {
+	p.writes = append(p.writes, [2]string{key, value})
+	return nil
+}
+
+func TestAndroidPausedSurfaceResize(t *testing.T) {
+	player := &testMPVSurface{}
+	visible := ui.NewSignal(true)
+	tt := ui.NewTester(func() {
+		ui.Show(visible, func() {
+			video := ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill))
+			watchAndroidSurface(video, player)
+		})
+	}, 390, 220)
+	tt.Resize(844, 390)
+	tt.Advance(100 * time.Millisecond)
+	if len(player.writes) != 0 {
+		t.Fatalf("playing resize changed mpv properties: %v", player.writes)
+	}
+
+	player.paused = true
+	tt.Resize(390, 390)
+	tt.Resize(390, 220)
+	tt.Advance(100 * time.Millisecond)
+	if len(player.writes) != 1 || player.writes[0] != [2]string{"android-surface-size", "0x0"} {
+		t.Fatalf("expected one redraw at the final size: %v", player.writes)
+	}
+
+	tt.Resize(844, 390)
+	player.paused = false
+	tt.Advance(100 * time.Millisecond)
+	player.paused = true
+	tt.Resize(390, 220)
+	visible.Set(false)
+	tt.Frame()
+	tt.Advance(100 * time.Millisecond)
+	if len(player.writes) != 1 {
+		t.Fatalf("redraw after resume or unmount: %v", player.writes)
+	}
+}
+
 func TestMPVResumeFrame(t *testing.T) {
 	img := image.NewRGBA(image.Rect(0, 0, 640, 480))
 	if frame := encodeResumeFrame(img); len(frame) != 0 {
@@ -60,9 +109,46 @@ func TestMPVResumeFrame(t *testing.T) {
 
 type testVideoEngine struct {
 	videoEngine
+	views  int
 	notify func(videoplayer.State)
 	seek   time.Duration
 	closed bool
+}
+
+func (v *testVideoEngine) view() ui.Element {
+	v.views++
+	return ui.Box()
+}
+
+func TestPlayerProgressAndControlsKeepVideoMounted(t *testing.T) {
+	p := &playerState{rate: 1, releaseAwake: func() {}}
+	s := &shell{player: p}
+	engine := &testVideoEngine{}
+	s.attachEngine(p, engine, true)
+	defer s.teardownEngine(p)
+	state := videoplayer.State{Ready: true, Playing: true, Duration: time.Minute}
+	engine.notify(state)
+	tt := ui.NewTester(func() {
+		p.controlsUntil = ui.Current().Now().Add(time.Second)
+		s.view()
+	}, 390, 844)
+	tt.Frame()
+	state.Position = 2 * time.Second
+	engine.notify(state)
+	tt.Frame()
+	if !tt.HasText("0:02/1:00") || engine.views != 1 {
+		t.Fatalf("progress should update in place, views=%d, texts=%v", engine.views, tt.Texts())
+	}
+	tt.Advance(1100 * time.Millisecond)
+	if _, shown := tt.Find("播放进度"); shown || engine.views != 1 {
+		t.Fatalf("hiding controls should keep video mounted, shown=%v views=%d", shown, engine.views)
+	}
+	state.Playing = false
+	engine.notify(state)
+	tt.Frame()
+	if _, shown := tt.Find("播放进度"); !shown || engine.views != 1 {
+		t.Fatalf("pausing should restore controls in place, shown=%v views=%d", shown, engine.views)
+	}
 }
 
 func (v *testVideoEngine) OnState(fn func(videoplayer.State)) { v.notify = fn }

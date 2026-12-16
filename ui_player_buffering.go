@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/plugins/videoplayer"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -61,37 +62,38 @@ func (p *playerState) updatePlaybackProgress(st videoplayer.State, now time.Time
 	p.vp = st
 }
 
-func (p *playerState) showBuffering(c *ui.Context) bool {
-	if !p.playRequested() || c.WindowHidden() {
+func (p *playerState) showBuffering(refresh func()) bool {
+	c := ui.Current()
+	if !p.playRequested() || c.WindowHidden().Get() {
 		p.bufferSpeed = bufferDownloadSample{}
 		return false
 	}
 	if delay := p.bufferAfter.Sub(c.Now()); delay > 0 {
 		p.bufferSpeed = bufferDownloadSample{}
 		// A stalled native player can stop issuing state callbacks.
-		c.After(delay)
+		ui.OnCleanup(c.After(delay, refresh))
 		return false
 	}
 	speed := ""
 	if bytes, ok := p.opened.BytesDownloaded(); ok {
-		c.After(p.bufferSpeed.update(c.Now(), bytes))
+		ui.OnCleanup(c.After(p.bufferSpeed.update(c.Now(), bytes), refresh))
 		speed = p.bufferSpeed.label
 	}
 	const ringSize = 24
 	reduceMotion := c.Preferences().ReduceMotion
-	stageCenter(c).Children(func() {
-		ui.Box(c).Size(ringSize, ringSize).Role(ui.RoleProgress).Label("视频缓冲").PassThrough().
+	stageCenter().Children(func() {
+		ui.Box().Style(style.Width(ringSize), style.Height(ringSize)).Role(ui.RoleProgress).Label("视频缓冲").PassThrough(true).
 			Draw(func(paint *ui.Painter, r ui.Rect) {
 				const turn = 900 * time.Millisecond
 				angle := float32(0)
 				if !reduceMotion {
 					angle = 360 * float32(paint.Now().UnixNano()%int64(turn)) / float32(turn)
-					paint.After(time.Second / 30)
+					paint.RepaintAfter(time.Second / 30)
 				}
-				white := ui.RGB(255, 255, 255)
+				white := style.RGB(255, 255, 255)
 				var ring ui.Path
 				ring.Circle(r.X+r.W/2, r.Y+r.H/2, ringSize/2-1)
-				paint.StrokePath(&ring, 3, ui.RGBA(0, 0, 0, 0.45))
+				paint.StrokePath(&ring, 3, style.RGBA(0, 0, 0, 0.45))
 				paint.StrokePathConicGradient(&ring, 2, ui.ConicGradient{
 					Angle: angle,
 					Stops: []ui.GradientStop{{Color: white}, {Color: white, At: 0.25}, {Color: white.Alpha(0.22), At: 0.25}},
@@ -100,9 +102,8 @@ func (p *playerState) showBuffering(c *ui.Context) bool {
 	})
 	if speed != "" {
 		// Keep the ring centered while putting the speed 7 points below it.
-		stageCenter(c).Padding(ringSize+14+14, 0, 0, 0).Children(func() {
-			ui.Text(c, speed).FontSize(11).FixedLineHeight(14).TextColor(ui.RGB(255, 255, 255)).
-				TextShadow(0, 1, 3, ui.RGBA(0, 0, 0, 0.85)).PassThrough()
+		stageCenter().Style(style.Padding(ringSize+14+14, 0, 0, 0)).Children(func() {
+			ui.Text(speed).Style(style.FontSize(11), style.FixedLineHeight(14), style.TextColor(style.RGB(255, 255, 255)), ui.TextShadow(0, 1, 3, style.RGBA(0, 0, 0, 0.85))).PassThrough(true)
 		})
 	}
 	return true

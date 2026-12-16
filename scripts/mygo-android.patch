@@ -1,42 +1,53 @@
---- android.go
-+++ android.go
-@@ -284,7 +284,8 @@
+--- a/cmd/mygo/android.go
++++ b/cmd/mygo/android.go
+@@ -348,12 +348,9 @@
+ 	if c.Android.Splash != "" || c.Android.HideSplashIcon {
+ 		theme = androidSplashTheme
+ 	}
+-	security := ""
+-	if len(c.Android.cleartextHosts(c.DevURL)) > 0 {
+-		security = "\n        android:networkSecurityConfig=\"@xml/" + androidNetworkSecurity + "\""
+-	}
++	security := "\n        android:networkSecurityConfig=\"@xml/" + androidNetworkSecurity + "\""
+ 	b.WriteString(`    <application
 -        android:label="${mygoAppName}"
 +        android:label="小幕"
-         android:icon="${mygoIcon}"
+         android:icon="${mygoIcon}"` + banner + security + `
          android:supportsRtl="true"
          android:enableOnBackInvokedCallback="true"
-+        android:networkSecurityConfig="@xml/xiaomu_network_security_config"
-         android:theme="@style/` + theme + `">
-         <activity
-             android:name="dev.mygo.MyGoActivity"
-@@ -436,2 +437,7 @@
-         <item name="android:windowBackground">@color/mygo_splash</item>
-+        <item name="android:colorBackground">@color/mygo_splash</item>
+@@ -563,6 +560,12 @@
+ 			files[filepath.Join("values-night", "mygo_splash_color.xml")] = color(o.SplashDark)
+ 		}
+ 		items = "        <item name=\"android:windowBackground\">@color/mygo_splash</item>\n"
++		items += `        <item name="android:colorBackground">@color/mygo_splash</item>
 +        <item name="android:statusBarColor">@android:color/transparent</item>
 +        <item name="android:enforceStatusBarContrast">false</item>
 +        <item name="android:windowLightStatusBar">false</item>
 +        <item name="android:windowLightNavigationBar">false</item>
- ` + items + `    </style>
-@@ -492,6 +498,21 @@
- func (t *androidToolchain) gradle(ctx context.Context, c, dc *Config, dir, work, jniLibs string, debug bool, tasks ...string) error {
- 	res := filepath.Join(work, "res")
- 	os.RemoveAll(res)
-+	// The native player reads streams from Xiaomu's on-device HTTP proxy.
-+	const networkSecurityConfig = `<network-security-config>
-+    <base-config cleartextTrafficPermitted="false" />
-+    <domain-config cleartextTrafficPermitted="true">
-+        <domain includeSubdomains="false">127.0.0.1</domain>
-+    </domain-config>
-+</network-security-config>
 +`
-+	xmlDir := filepath.Join(res, "xml")
-+	if err := os.MkdirAll(xmlDir, 0o755); err != nil {
+ 		v31 = "        <item name=\"android:windowSplashScreenBackground\">@color/mygo_splash</item>\n"
+ 	}
+ 	if o.HideSplashIcon {
+@@ -613,7 +616,7 @@
+ // system's default, https only.
+ func writeAndroidNetworkSecurity(res string, hosts []string) error {
+ 	var b strings.Builder
+-	b.WriteString("<network-security-config>\n    <domain-config cleartextTrafficPermitted=\"true\">\n")
++	b.WriteString("<network-security-config>\n    <base-config cleartextTrafficPermitted=\"false\" />\n    <domain-config cleartextTrafficPermitted=\"true\">\n")
+ 	for _, h := range hosts {
+ 		fmt.Fprintf(&b, "        <domain includeSubdomains=\"false\">%s</domain>\n", html.EscapeString(h))
+ 	}
+@@ -682,10 +685,9 @@
+ 			return err
+ 		}
+ 	}
+-	if hosts := dc.Android.cleartextHosts(dc.DevURL); len(hosts) > 0 {
+-		if err := writeAndroidNetworkSecurity(res, hosts); err != nil {
+-			return err
+-		}
++	// Only the on-device playback proxy needs plain HTTP.
++	if err := writeAndroidNetworkSecurity(res, []string{"127.0.0.1"}); err != nil {
 +		return err
-+	}
-+	if err := os.WriteFile(filepath.Join(xmlDir, "xiaomu_network_security_config.xml"), []byte(networkSecurityConfig), 0o644); err != nil {
-+		return err
-+	}
- 	hasIcon, err := androidIcons(dc, res)
+ 	}
+ 	plugins, err := c.mobilePlugins("android")
  	if err != nil {
- 		return err

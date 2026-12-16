@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
@@ -37,7 +38,7 @@ type mediaPage struct {
 	item   mediaserver.Item
 	items  []mediaserver.Item
 	next   int
-	scroll ui.ScrollState
+	scroll *ui.ScrollState
 }
 
 func (s *shell) openMediaSettings() {
@@ -129,124 +130,130 @@ func (m *mediaState) backToParent() {
 	m.browse = m.browse[:len(m.browse)-1]
 }
 
-func (s *shell) privateLibrary(c *ui.Context, m *mediaState) {
+func (s *shell) privateLibrary(m *mediaState) {
 	if m.accountID == 0 && !m.busy && len(m.servers) > 0 {
 		s.openMediaAccount(m, m.servers[0].ID)
 	}
-	ui.Column(c).Fill().Children(func() {
-		noticeBanner(c, s.credentialNotice, 4, 4)
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		noticeBanner(s.credentialNotice, 4, 4)
 		if len(m.browse) > 1 {
 			p := m.browse[len(m.browse)-1]
-			ui.Row(c).FillWidth().Padding(4, 16).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-				if backControl(c, "返回").Clicked() {
+			ui.Row().Style(style.Width(style.Fill), style.Padding(4, 16), style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				backControl("返回").OnClick(s.action(func() {
 					m.backToParent()
-				}
-				ui.Text(c, p.item.Name).FontSize(17).Bold().Grow(1).Basis(0).SingleLine().MaxLines(1)
+				}))
+				ui.Text(p.item.Name).Style(style.FontSize(17), style.FontWeight(style.Bold), style.Grow(1), style.Basis(0), style.SingleLine(true), style.MaxLines(1))
 			})
 		} else if len(m.servers) > 1 {
-			ui.ScrollHorizontal(c).FillWidth().Padding(4, 16).Gap(8).Shrink(0).Children(func() {
+			ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Width(style.Fill), style.Padding(4, 16), style.Gap(8), style.NoShrink(true)).Children(func() {
 				for _, account := range m.servers {
 					selected := m.accountID == account.ID
-					if chip(c.Key(account.ID), account.ServerName+" · "+account.Username, selected).
-						MinHeight(36).Role(ui.RoleButton).Label(account.ServerName+" "+account.Username).Checked(selected).Clicked() && !selected {
-						s.openMediaAccount(m, account.ID)
-					}
+					chip(account.ServerName+" · "+account.Username, selected).Style(style.MinHeight(36)).Role(ui.RoleButton).Label(account.ServerName + " " + account.Username).Checked(selected).OnClick(s.action(func() {
+						if !selected {
+							s.openMediaAccount(m, account.ID)
+						}
+					}))
 				}
 			})
 		}
 		if len(m.browse) > 0 {
-			s.mediaBrowseView(c, m, m.browse[len(m.browse)-1])
+			s.mediaBrowseView(m, m.browse[len(m.browse)-1])
 		} else if m.busy {
-			ui.Text(c, "正在加载媒体库…").TextColor(colMuted).Padding(10, 16)
+			ui.Text("正在加载媒体库…").Style(style.TextColor(colMuted), style.Padding(10, 16))
 		} else if m.err != "" {
-			ui.Column(c).FillWidth().Padding(10, 16).Gap(8).Children(func() {
-				ui.Text(c, m.err).TextColor(colAccentLt)
-				if ui.Button(c, "重试").Clicked() {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(10, 16), style.Gap(8)).Children(func() {
+				ui.Text(m.err).Style(style.TextColor(colAccentLt))
+				ui.Button("重试").OnClick(s.action(func() {
 					s.openMediaAccount(m, m.accountID)
-				}
+				}))
 			})
 		}
 	})
 }
 
-func (s *shell) mediaAccountRows(c *ui.Context, m *mediaState) {
+func (s *shell) mediaAccountRows(m *mediaState) {
 	if m.busy {
-		ui.Text(c, "正在处理…").TextColor(colMuted)
+		ui.Text("正在处理…").Style(style.TextColor(colMuted))
 	}
 	if m.err != "" {
-		ui.Text(c, m.err).TextColor(colAccentLt)
+		ui.Text(m.err).Style(style.TextColor(colAccentLt))
 	}
 	for _, row := range m.servers {
-		ui.Column(c.Key(row.ID)).FillWidth().Padding(12, 14).Gap(6).Radius(14).Background(colFlat).Children(func() {
-			ui.Text(c, row.ServerName).FontSize(16).Bold().SingleLine().MaxLines(1)
-			ui.Text(c, mediaserver.Product(row.Product).DisplayName()+" · "+row.Username).FontSize(13).TextColor(colMuted).SingleLine().MaxLines(1)
-			ui.Row(c).Gap(16).Wrap().Children(func() {
-				if ui.Text(c, "重新登录").FontSize(12).TextColor(colMuted).Padding(6, 4).
-					Role(ui.RoleButton).Disabled(m.busy).Clicked() {
+		ui.Column().Key(row.ID).Style(style.Width(style.Fill), style.Padding(12, 14), style.Gap(6), style.Radius(14), style.Background(colFlat)).Children(func() {
+			ui.Text(row.ServerName).Style(style.FontSize(16), style.FontWeight(style.Bold), style.SingleLine(true), style.MaxLines(1))
+			ui.Text(mediaserver.Product(row.Product).DisplayName()+" · "+row.Username).Style(style.FontSize(13), style.TextColor(colMuted), style.SingleLine(true), style.MaxLines(1))
+			ui.Row().Style(style.Gap(16), style.Wrap(true)).Children(func() {
+				ui.Text("重新登录").Style(style.FontSize(12), style.TextColor(colMuted), style.Padding(6, 4)).
+					Role(ui.RoleButton).Disabled(m.busy).OnClick(s.action(func() {
 					m.form, m.pass, m.err, m.remove = &row, "", "", 0
-				}
+				}))
 				remove := "移除"
 				if m.remove == row.ID {
 					remove = "确认移除"
 				}
-				if ui.Text(c, remove).FontSize(12).TextColor(colMuted).Padding(6, 4).
-					Role(ui.RoleButton).Disabled(m.busy).Clicked() {
+				ui.Text(remove).Style(style.FontSize(12), style.TextColor(colMuted), style.Padding(6, 4)).
+					Role(ui.RoleButton).Disabled(m.busy).OnClick(s.action(func() {
 					if m.remove == row.ID {
 						s.removeMediaAccount(m, row.ID)
 					} else {
 						m.remove = row.ID
 					}
-				}
+				}))
 			})
 		})
 	}
 }
 
-func (s *shell) mediaSheet(c *ui.Context, m *mediaState) {
+func (s *shell) mediaSheet(m *mediaState) {
 	if m.form != nil {
-		s.mediaLoginSheet(c, m)
+		s.mediaLoginSheet(m)
 		return
 	}
-	sheetShell(c, "管理媒体库", s.mediaBack, func() {
-		noticeBanner(c, s.credentialNotice, 0, 0)
-		s.mediaAccountRows(c, m)
-		if accentButton(c, "＋ 添加账号").Disabled(m.busy).Clicked() {
+	s.sheetShell("管理媒体库", s.mediaBack, func() {
+		noticeBanner(s.credentialNotice, 0, 0)
+		s.mediaAccountRows(m)
+		accentButton("＋ 添加账号").Disabled(m.busy).OnClick(s.action(func() {
 			m.form, m.address, m.user, m.pass, m.err = &store.MediaServer{}, "", "", "", ""
 			m.remove = 0
-		}
+		}))
 	})
 }
 
-func (s *shell) mediaLoginSheet(c *ui.Context, m *mediaState) {
+func (s *shell) mediaLoginSheet(m *mediaState) {
 	form := m.form
 	title := "添加服务器账号"
 	if form.ID != 0 {
 		title = "重新登录 " + mediaserver.Product(form.Product).DisplayName()
 	}
-	sheetShell(c, title, s.mediaBack, func() {
+	s.sheetShell(title, s.mediaBack, func() {
 		if m.form != form {
 			return
 		}
-		noticeBanner(c, s.credentialNotice, 0, 0)
+		noticeBanner(s.credentialNotice, 0, 0)
 		if form.ID == 0 {
-			fieldLabel(c, "服务器地址")
-			fieldInput(c, &m.address, "https://example.com").Label("服务器地址").Keyboard(ui.KeyboardURL).Disabled(m.busy)
-			fieldLabel(c, "用户名")
-			fieldInput(c, &m.user, "服务器用户名").Label("用户名").Disabled(m.busy)
+			fieldLabel("服务器地址")
+			fieldInput(&m.address, "https://example.com").Keyboard(ui.KeyboardURL).Label("服务器地址").Disabled(m.busy)
+			fieldLabel("用户名")
+			fieldInput(&m.user, "服务器用户名").Label("用户名").Disabled(m.busy)
 		} else {
-			ui.Text(c, form.ServerName+" · "+form.Username).FontSize(15).TextColor(colMuted)
+			ui.Text(form.ServerName+" · "+form.Username).Style(style.FontSize(15), style.TextColor(colMuted))
 		}
-		fieldLabel(c, "密码")
-		password := fieldInput(c, &m.pass, "服务器密码").Password().Label("密码").ReturnKey(ui.ReturnGo).Disabled(m.busy)
+		fieldLabel("密码")
+		password := fieldInput(&m.pass, "服务器密码").Password(true).ReturnKey(ui.ReturnGo)
+		password.Label("密码").Disabled(m.busy)
 		label := "登录"
 		if m.busy {
 			label = "正在登录…"
 		}
-		if accentButton(c, label).Disabled(m.busy).Clicked() || (!m.busy && password.Submitted()) {
-			s.saveMediaAccount(m)
-		}
+		login := s.action(func() {
+			if !m.busy {
+				s.saveMediaAccount(m)
+			}
+		})
+		accentButton(label).Disabled(m.busy).OnClick(login)
+		password.OnSubmit(login)
 		if m.err != "" {
-			ui.Text(c, m.err).FontSize(13).TextColor(colAccentLt)
+			ui.Text(m.err).Style(style.FontSize(13), style.TextColor(colAccentLt))
 		}
 	})
 }
@@ -358,82 +365,85 @@ func (s *shell) loadMediaPage(m *mediaState, p *mediaPage, start int) {
 	})
 }
 
-func (s *shell) mediaBrowseView(c *ui.Context, m *mediaState, p *mediaPage) {
-	pageScroll(c.Key(p.item.ID)).TrackScroll(&p.scroll).Children(func() {
-		ui.Column(c).FillWidth().Padding(0, 0, tabPageBottomPadding, 0).Gap(8).Children(func() {
+func (s *shell) mediaBrowseView(m *mediaState, p *mediaPage) {
+	pageScroll().TrackScroll(keepScroll(&p.scroll)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Padding(0, 0, tabPageBottomPadding, 0), style.Gap(8)).Children(func() {
 			switch {
 			case p.item.ID == "":
-				s.mediaLibraryTiles(c, m, p.items)
+				s.mediaLibraryTiles(m, p.items)
 			case p.item.Type == "Series" || p.item.Type == "Season":
-				s.mediaEpisodeList(c, m, p)
+				s.mediaEpisodeList(m, p)
 			default:
-				s.mediaPosterGrid(c, m, p)
+				s.mediaPosterGrid(m, p)
 			}
-			ui.Column(c).Padding(8, 16).Gap(8).Children(func() {
+			ui.Column().Style(style.Padding(8, 16), style.Gap(8)).Children(func() {
 				switch {
 				case m.busy:
-					ui.Text(c, "正在加载…").TextColor(colMuted)
+					ui.Text("正在加载…").Style(style.TextColor(colMuted))
 				case m.err != "":
-					ui.Text(c, m.err).TextColor(colAccentLt)
-					if ui.Button(c, "重试").Clicked() {
+					ui.Text(m.err).Style(style.TextColor(colAccentLt))
+					ui.Button("重试").OnClick(s.action(func() {
 						s.loadMediaPage(m, p, p.next)
-					}
+					}))
 				case len(p.items) == 0 && p.next == 0:
-					ui.Text(c, "这里还没有内容").TextColor(colMuted)
+					ui.Text("这里还没有内容").Style(style.TextColor(colMuted))
 				}
-				if !m.busy && m.err == "" && p.next > 0 && ui.Button(c, "加载更多").Clicked() {
-					s.loadMediaPage(m, p, p.next)
+				if !m.busy && m.err == "" && p.next > 0 {
+					ui.Button("加载更多").OnClick(s.action(func() {
+						s.loadMediaPage(m, p, p.next)
+					}))
 				}
 			})
 		})
 	})
 }
 
-func (s *shell) mediaLibraryTiles(c *ui.Context, m *mediaState, libraries []mediaserver.Item) {
-	ui.Grid(c).Columns(2).Gap(10).Padding(6, 16).FillWidth().Children(func() {
+func (s *shell) mediaLibraryTiles(m *mediaState, libraries []mediaserver.Item) {
+	ui.Box().Style(style.Columns(style.Repeat(2, style.Fr(1))), style.Gap(10), style.Padding(6, 16), style.Width(style.Fill)).Children(func() {
 		for _, library := range libraries {
-			tile := ui.Column(c.Key(library.ID)).FillWidth().MinWidth(0).Gap(6).
+			tile := ui.Column().Key(library.ID).Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(6)).
 				Role(ui.RoleButton).Label(library.Name)
 			tile.Children(func() {
 				if library.ImageURL != "" {
-					mediaPoster(c, m.session, library.ImageURL).FillWidth().AspectRatio(16.0 / 9.0).Radius(12)
+					mediaPoster(m.session, library.ImageURL).Style(style.Width(style.Fill), style.AspectRatio(16.0/9.0), style.Radius(12))
 				} else {
-					ui.Row(c).FillWidth().AspectRatio(16.0 / 9.0).Radius(12).Background(colFlat).
-						AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-						iconBox(c, 24, colMuted, iconStackedPosters)
+					ui.Row().Style(style.Width(style.Fill), style.AspectRatio(16.0/9.0), style.Radius(12), style.Background(colFlat), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+						iconBox(24, colMuted, iconStackedPosters)
 					})
 				}
-				ui.Text(c, library.Name).FontSize(14).Bold().SingleLine().MaxLines(1)
+				ui.Text(library.Name).Style(style.FontSize(14), style.FontWeight(style.Bold), style.SingleLine(true), style.MaxLines(1))
 			})
-			if tile.Clicked() {
+			tile.OnClick(s.action(func() {
 				s.openMediaPage(m, library)
-			}
+			}))
 		}
 	})
 }
 
-func (s *shell) mediaPosterGrid(c *ui.Context, m *mediaState, p *mediaPage) {
-	posterGrid(c).Children(func() {
+func (s *shell) mediaPosterGrid(m *mediaState, p *mediaPage) {
+	posterGrid().Children(func() {
 		for i, item := range p.items {
-			cell := ui.Column(c.Key(i)).MinWidth(0).Gap(4).Role(ui.RoleButton).Label(item.Name)
+			cell := ui.Column().Key(i).Style(style.MinWidth(0), style.Gap(4)).Role(ui.RoleButton).Label(item.Name)
 			cell.Children(func() {
-				mediaPoster(c, m.session, item.ImageURL).FillWidth().AspectRatio(3.0 / 4.2).Radius(9)
-				ui.Text(c, item.Name).FontSize(12).SingleLine().MaxLines(1)
+				mediaPoster(m.session, item.ImageURL).Style(style.Width(style.Fill), style.AspectRatio(3.0/4.2), style.Radius(9))
+				ui.Text(item.Name).Style(style.FontSize(12), style.SingleLine(true), style.MaxLines(1))
 			})
-			if cell.Clicked() && (!m.busy || len(p.items) > 0) {
-				if item.Playable {
-					m.stop()
-					s.openMediaPlayer(m.session, "", item.Name, []catalog.Episode{{ID: item.ID, Name: item.Name}}, 0)
-				} else {
-					s.openMediaPage(m, item)
+			cell.OnClick(s.action(func() {
+				if !m.busy || len(p.items) > 0 {
+					if item.Playable {
+						m.stop()
+						s.openMediaPlayer(m.session, "", item.Name, []catalog.Episode{{ID: item.ID, Name: item.Name}}, 0)
+					} else {
+						s.openMediaPage(m, item)
+					}
 				}
-			}
+			}))
 		}
 	})
 }
 
-func (s *shell) mediaEpisodeList(c *ui.Context, m *mediaState, p *mediaPage) {
-	ui.Column(c).Padding(6, 16).Gap(6).Children(func() {
+func (s *shell) mediaEpisodeList(m *mediaState, p *mediaPage) {
+	ui.Column().Style(style.Padding(6, 16), style.Gap(6)).Children(func() {
 		episodes := mediaEpisodes(p.items)
 		seriesID := p.item.ID
 		if p.item.Type == "Season" {
@@ -443,13 +453,13 @@ func (s *shell) mediaEpisodeList(c *ui.Context, m *mediaState, p *mediaPage) {
 			}
 		}
 		for i, ep := range episodes {
-			if ui.Button(c.Key(ep.ID), ep.Name).Disabled(m.busy).Clicked() {
+			ui.Button(ep.Name).Key(ep.ID).Disabled(m.busy).OnClick(s.action(func() {
 				title := p.item.Name
 				if p.item.Type == "Season" && len(p.items) > 0 && p.items[0].SeriesName != "" {
 					title = p.items[0].SeriesName
 				}
 				s.openMediaPlayer(m.session, seriesID, title, episodes, i)
-			}
+			}))
 		}
 	})
 }
@@ -469,11 +479,11 @@ func mediaEpisodes(items []mediaserver.Item) []catalog.Episode {
 	return episodes
 }
 
-func mediaPoster(c *ui.Context, session mediaserver.Session, rawURL string) ui.Element {
+func mediaPoster(session mediaserver.Session, rawURL string) *ui.ImageElement {
 	// A fresh login gets its own cache entries, including on servers
 	// that reuse image URLs across accounts.
 	key := fmt.Sprintf("media:%x:%s", sha256.Sum256([]byte(session.Product.StorageServerID(session.ServerID)+"\x00"+session.UserID+"\x00"+session.AccessToken)), rawURL)
-	return posterImageWith(c, rawURL, key, 360, func() (ui.ImageSource, error) {
+	return posterImageWith(rawURL, key, 360, func() (ui.ImageSource, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		data, err := mediaserver.Artwork(ctx, session, rawURL, posterBodyLimit)

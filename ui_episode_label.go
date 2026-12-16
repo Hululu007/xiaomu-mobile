@@ -5,6 +5,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
@@ -23,9 +24,11 @@ const (
 )
 
 // portraitEpisodeRowWidth is the width inside the 16pt page margins.
-func portraitEpisodeRowWidth(c *ui.Context) float32 {
-	width, _ := c.Size()
-	_, right, _, left := c.SafeArea()
+func portraitEpisodeRowWidth() float32 {
+	c := ui.Current()
+	width := c.Size().Peek().Width
+	insets := c.SafeArea().Peek()
+	right, left := insets.Right, insets.Left
 	inner := width - left - right - 32
 	if inner < 160 {
 		inner = 160
@@ -35,9 +38,11 @@ func portraitEpisodeRowWidth(c *ui.Context) float32 {
 
 // landscapeEpisodeRowWidth is the episode panel's content width. The
 // drawer pads 8pt on each side and the safe-area inset on the right.
-func landscapeEpisodeRowWidth(c *ui.Context) float32 {
-	width, _ := c.Size()
-	_, right, _, left := c.SafeArea()
+func landscapeEpisodeRowWidth() float32 {
+	c := ui.Current()
+	width := c.Size().Peek().Width
+	insets := c.SafeArea().Peek()
+	right, left := insets.Right, insets.Left
 	picture := landscapePictureWidth(width, left, right)
 	return max(episodeChipMinWidth, width-picture-right-16)
 }
@@ -54,12 +59,13 @@ func equalEpisodeChipWidth(rowWidth float32) float32 {
 	return (rowWidth - float32(episodeMaxColumns-1)*episodeGap) / episodeMaxColumns
 }
 
-func measureEpisodeWidths(c *ui.Context, names []string, standardWidth float32) []float32 {
+func measureEpisodeWidths(names []string, standardWidth float32) []float32 {
+	c := ui.Current()
 	widths := make([]float32, len(names))
 	for i, name := range names {
 		// Measure the selected style so selection never changes the layout.
-		span := ui.Span{Text: episodeChipLabel(name), Size: 13, Weight: 700}
-		textWidth, _ := c.MeasureText(0, span)
+		span := ui.Span{Text: episodeChipLabel(name), Style: s.Of(s.FontSize(13), s.FontWeight(700))}
+		textWidth := c.ShapeText(span.Text, span.Style, 0).Width
 		widths[i] = standardWidth
 		if textWidth+2*episodeChipPadX+2 > standardWidth+0.5 {
 			widths[i] = float32(math.Ceil(float64(textWidth))) + episodeContentExtra
@@ -68,11 +74,11 @@ func measureEpisodeWidths(c *ui.Context, names []string, standardWidth float32) 
 	return widths
 }
 
-// scrollEpisodeStripWidths parks the selected chip inside the row,
+// episodeStripOffset parks the selected chip inside the row,
 // keeping up to two earlier chips beside it when they fit.
-func scrollEpisodeStripWidths(scroll *ui.ScrollState, index int, widths []float32, gap, view float32) {
+func episodeStripOffset(index int, widths []float32, gap, view float32) float32 {
 	if index < 0 || len(widths) == 0 {
-		return
+		return 0
 	}
 	if index >= len(widths) {
 		index = len(widths) - 1
@@ -94,25 +100,25 @@ func scrollEpisodeStripWidths(scroll *ui.ScrollState, index int, widths []float3
 	if start < 0 {
 		start = 0
 	}
-	scroll.X = start
+	return start
 }
 
 // The strip reveals the next chip. The expanded grid uses that space
 // for the five regular columns, or lists long titles one per row.
-func showEpisodeChoices(c *ui.Context, names []string, selected int, open bool, scroll *ui.ScrollState, revealed *int, rowWidth, inset float32, disabled bool, onPick func(int)) {
+func showEpisodeChoices(names []string, selected int, open bool, scroll *ui.ScrollState, revealed *int, rowWidth, inset float32, disabled bool, onPick func(int)) {
 	chipRowWidth := rowWidth
 	if !open && len(names) > episodeMaxColumns {
 		chipRowWidth -= episodeGap + episodeNextPeek
 	}
 	standardWidth := equalEpisodeChipWidth(chipRowWidth)
-	widths := measureEpisodeWidths(c, names, standardWidth)
+	widths := measureEpisodeWidths(names, standardWidth)
 	pick := func(i int, el ui.Element) {
-		if el.Clicked() {
+		el.OnClick(func() {
 			onPick(i)
-		}
+		})
 	}
 	if open {
-		ui.Grid(c).Columns(episodeMaxColumns).Gap(episodeGap).Padding(2, inset).Width(rowWidth + 2*inset).AlignSelf(ui.Start).Children(func() {
+		ui.Box().Style(s.Columns(s.Repeat(episodeMaxColumns, s.Fr(1))), s.Gap(episodeGap), s.Padding(2, inset), s.Width(rowWidth+2*inset), s.AlignSelf(s.Start)).Children(func() {
 			for i, name := range names {
 				span, padX, chipWidth := 1, float32(episodeChipPadX), standardWidth
 				label := episodeChipLabel(name)
@@ -121,7 +127,7 @@ func showEpisodeChoices(c *ui.Context, names []string, selected int, open bool, 
 				if longDigits || wideTitle {
 					span, padX, chipWidth = episodeMaxColumns, episodeWideChipPadX, rowWidth
 				}
-				el := episodeChoice(c.Key(i), name, i == selected, true, widths[i] > chipWidth, 0, padX, disabled).ColumnSpan(span)
+				el := episodeChoice(name, i == selected, true, widths[i] > chipWidth, 0, padX, disabled).Style(s.ColumnSpan(int16(span)))
 				pick(i, el)
 			}
 		})
@@ -129,48 +135,47 @@ func showEpisodeChoices(c *ui.Context, names []string, selected int, open bool, 
 	}
 	if scroll != nil && revealed != nil && *revealed != selected {
 		*revealed = selected
-		scrollEpisodeStripWidths(scroll, selected, widths, episodeGap, rowWidth)
+		scroll.ScrollTo(episodeStripOffset(selected, widths, episodeGap, rowWidth), 0)
 	}
-	ui.ScrollHorizontal(c).Width(rowWidth).AlignSelf(ui.Start).Height(detailChipH).Gap(episodeGap).Margin(0, inset).Clip().Scrollbars(false).TrackScroll(scroll).Children(func() {
+	ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Width(rowWidth), s.AlignSelf(s.Start), s.Height(detailChipH), s.Gap(episodeGap), s.Margin(0, inset)).Scrollbars(false).TrackScroll(scroll).Children(func() {
 		for i, name := range names {
 			padX := float32(episodeChipPadX)
 			if widths[i] > standardWidth {
 				padX = episodeWideChipPadX
 			}
-			el := episodeChoice(c.Key(i), name, i == selected, false, false, widths[i], padX, disabled)
+			el := episodeChoice(name, i == selected, false, false, widths[i], padX, disabled)
 			pick(i, el)
 		}
 	})
 }
 
-func episodeChoice(c *ui.Context, name string, selected, fill, wrap bool, width, padX float32, disabled bool) ui.Element {
-	bg, fg, brd := ui.RGBA(255, 255, 255, 0.07), colText, ui.RGBA(255, 255, 255, 0.08)
+func episodeChoice(name string, selected, fill, wrap bool, width, padX float32, disabled bool) ui.Element {
+	bg, fg, brd := s.RGBA(255, 255, 255, 0.07), colText, s.RGBA(255, 255, 255, 0.08)
 	if selected {
 		bg, fg, brd = colAccentSft, colAccentLt, colAccentBrd
 	}
-	chip := ui.Row(c).AlignItems(ui.Center).Justify(ui.Center).Background(bg).
-		Border(1, brd).Radius(12).Shrink(0)
+	chip := ui.Row().Style(s.Align(s.Center), s.Justify(s.Center), s.Background(bg), s.BorderWidth(1), s.BorderColor(brd), s.Radius(12), s.NoShrink(true))
 	if disabled {
 		chip.Disabled(true)
 	}
 	if wrap {
-		chip.Padding(8, padX)
+		chip.Style(s.Padding(8, padX))
 	} else {
-		chip.Height(detailChipH).Padding(0, padX)
+		chip.Style(s.Height(detailChipH), s.Padding(0, padX))
 	}
 	if fill {
-		chip.FillWidth()
+		chip.Style(s.Width(s.Fill))
 	} else {
-		chip.Width(width)
+		chip.Style(s.Width(width))
 	}
 	label := episodeChipLabel(name)
 	chip.Children(func() {
-		text := ui.Text(c, label).FillWidth().FontSize(13).TextColor(fg).TextAlign(ui.Center)
+		text := ui.Text(label).Style(s.Width(s.Fill), s.FontSize(13), s.TextColor(fg), s.TextAlign(s.Center))
 		if selected {
-			text.Bold()
+			text.Style(s.FontWeight(s.Bold))
 		}
 		if !wrap {
-			text.SingleLine().MaxLines(1)
+			text.Style(s.SingleLine(true), s.MaxLines(1))
 		}
 	})
 	return chip

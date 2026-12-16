@@ -129,6 +129,20 @@ func TestNarrowPageRowsStayInsideTheirMargins(t *testing.T) {
 	}
 }
 
+func TestSearchKeepsFocusWhenHistoryArrives(t *testing.T) {
+	s := fakeShell()
+	s.search.open, s.search.pendingFocus = true, true
+	tt := ui.NewTester(s.view, 390, 844)
+	tt.Type("a")
+	s.search.history = []string{"历史"}
+	s.refresh()
+	tt.Frame()
+	tt.Type("b")
+	if s.search.query != "ab" || !tt.HasExactText("历史") {
+		t.Fatalf("editing interrupted by history refresh, query = %q", s.search.query)
+	}
+}
+
 func TestImportSheetFitsAboveKeyboard(t *testing.T) {
 	s := fakeShell()
 	s.tab = tabSettings
@@ -209,6 +223,7 @@ func TestDetailShowsSourceLinesAndEpisodesOnFirstScreen(t *testing.T) {
 		t.Fatalf("primary action should fill the space between its margins: %+v", play)
 	}
 	s.detail.loading = true
+	s.refresh()
 	tt.Frame()
 	if !tt.HasText("正在加载线路…") || !tt.HasText("示例源 B") || tt.HasText("线路一") {
 		t.Fatal("switching sources should keep source choices visible while hiding old lines")
@@ -271,6 +286,7 @@ func TestDiscoveryDetailKeepsCoverAcrossLoadingStages(t *testing.T) {
 	}
 	d.sources = []detailSource{{label: "示例源"}}
 	d.loading = true
+	s.refresh()
 	tt.Frame()
 	waitingForLines := tt.Image()
 	if !tt.HasText("正在加载线路…") || !tt.HasText("示例源") || !tt.HasText("选集") {
@@ -281,6 +297,7 @@ func TestDiscoveryDetailKeepsCoverAcrossLoadingStages(t *testing.T) {
 	}}
 	d.loading = false
 	d.findingSources = false
+	s.refresh()
 	tt.Frame()
 	loaded := tt.Image()
 	hero := initial.RGBAAt(160, 120)
@@ -403,15 +420,15 @@ func TestDetailSourceStripScrollsThroughFourteenSources(t *testing.T) {
 	if !ok || first.W == 0 || first.H == 0 {
 		t.Fatalf("the first source should be visible: %+v", first)
 	}
-	if last, ok := tt.Find("示例源 14"); ok && last.W > 0 {
+	if last, ok := tt.Find("示例源 14"); ok && last.W > 0 && last.X < 304 {
 		t.Fatalf("the last source should start outside the viewport: %+v", last)
 	}
 	y := first.Y + first.H/2
 	for range 10 {
-		tt.FingerDown(285, y)
-		tt.FingerMove(188, y)
-		tt.FingerMove(70, y)
-		tt.FingerUp(70, y)
+		tt.FingerDown(ui.Point{X: 285, Y: y})
+		tt.FingerMove(ui.Point{X: 188, Y: y})
+		tt.FingerMove(ui.Point{X: 70, Y: y})
+		tt.FingerUp(ui.Point{X: 70, Y: y})
 	}
 	last, ok := tt.Find("示例源 14")
 	if !ok || last.W <= 0 || last.Y != first.Y || last.X+last.W > 304 || s.detail.srcIdx != 0 {
@@ -507,11 +524,11 @@ func TestLandscapePlayerButtonsShowPressFeedback(t *testing.T) {
 		x, y := bounds.X+bounds.W/2, bounds.Y+bounds.H/2
 		background := func() color.RGBA { return tt.Image().RGBAAt(int(x), int(bounds.Y)+8) }
 		idle := background()
-		tt.FingerDown(x, y)
+		tt.FingerDown(ui.Point{X: x, Y: y})
 		if pressed := background(); pressed.R <= idle.R || pressed.R <= pressed.G {
 			t.Errorf("%q should show an accent-colored background during touch: idle %v, pressed %v", label, idle, pressed)
 		}
-		tt.FingerUp(x, y)
+		tt.FingerUp(ui.Point{X: x, Y: y})
 		if released := background(); released != idle {
 			t.Errorf("%q should restore its background on release: idle %v, released %v", label, idle, released)
 		}
@@ -540,7 +557,7 @@ func TestDetailEpisodeStripFitsFiveAndFollowsResume(t *testing.T) {
 		t.Fatalf("episode 1 should have scrolled out of the resumed row: %+v", first)
 	}
 	sixth, found := tt.Find("6")
-	if found && sixth.W > 0 && sixth.X < 374 {
+	if found && sixth.W > 0 && sixth.X < 374 && sixth.X+sixth.W > 16 {
 		t.Fatalf("a sixth square should not peek into the row: %+v", sixth)
 	}
 	img := tt.Image()
@@ -659,7 +676,7 @@ func TestPortraitDanmakuSheetLayoutAndDismissal(t *testing.T) {
 		t.Fatal("dismissing the panel should restore the sources and lines")
 	}
 	open()
-	tt.ClickAt(160, 60)
+	tt.ClickAt(ui.Point{X: 160, Y: 60})
 	if s.player.panel != panelDanmaku {
 		t.Fatal("the settings sit on the page, so a tap on the picture should leave them open")
 	}
@@ -690,7 +707,7 @@ func TestPortraitDanmakuOpacitySlider(t *testing.T) {
 	}
 	x, y := r.X+r.W/2, r.Y+r.H/2
 	synctest.Test(t, func(t *testing.T) {
-		tt.FingerDown(r.X+r.W-1, y)
+		tt.FingerDown(ui.Point{X: r.X + r.W - 1, Y: y})
 		if !tt.HasText("100%") {
 			t.Fatal("the end of the track should be fully opaque")
 		}
@@ -698,11 +715,11 @@ func TestPortraitDanmakuOpacitySlider(t *testing.T) {
 		if s.player.dmPrefs.Opacity != danmakuDefaultOpacity || !tt.HasText("85%") {
 			t.Fatal("cancel should restore the previous opacity")
 		}
-		tt.FingerDown(r.X+1, y)
+		tt.FingerDown(ui.Point{X: r.X + 1, Y: y})
 		if !tt.HasText("10%") {
 			t.Fatal("the start of the track should keep comments visible")
 		}
-		tt.FingerMove(x, y)
+		tt.FingerMove(ui.Point{X: x, Y: y})
 		if s.player.dmPrefs.Opacity != 0.55 || !tt.HasText("55%") {
 			t.Fatalf("opacity during drag = %v", s.player.dmPrefs.Opacity)
 		}
@@ -710,7 +727,7 @@ func TestPortraitDanmakuOpacitySlider(t *testing.T) {
 		if found, err := db.GetSetting(app.SettingDanmakuOpacity, nil); err != nil || found {
 			t.Fatalf("unexpected save during drag: found=%v err=%v", found, err)
 		}
-		tt.FingerUp(x, y)
+		tt.FingerUp(ui.Point{X: x, Y: y})
 		synctest.Wait()
 	})
 	var next playerState
@@ -777,6 +794,7 @@ func TestLandscapeDanmakuPanelClearsChrome(t *testing.T) {
 	s.player.dmRaw = nil
 	s.player.dmSource = danmaku.Episode{}
 	s.player.dmStatus = danmakuStatusText(app.DanmakuCandidates, 0, nil)
+	s.refresh()
 	tt.Frame()
 	if search, ok := tt.Find("搜索"); !ok || search.Y >= searchWithCard.Y || tt.HasText(s.player.dmStatus) || !tt.HasText("B站") {
 		t.Fatal("when manual selection is needed, the search and candidates should appear without a status card")
@@ -788,7 +806,7 @@ func TestLandscapeDanmakuPanelClearsChrome(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Tap the picture to the left of the rewind button.
-	tt.ClickAt(100, 160)
+	tt.ClickAt(ui.Point{X: 100, Y: 160})
 	if s.player.panel != panelNone {
 		t.Fatal("a tap outside should close the landscape drawer")
 	}
@@ -800,7 +818,7 @@ func TestLandscapeDanmakuPanelClearsChrome(t *testing.T) {
 	if err := tt.Click("更多"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Scroll(730, 210, 0, 2000)
+	tt.Scroll(ui.Point{X: 730, Y: 210}, 0, 2000)
 	if protect, ok := tt.Find("防挡字幕"); !ok || protect.Y < 12 || protect.Y+protect.H > 390-12-60 || protect.H <= 0 {
 		t.Fatalf("the subtitle protection row should scroll into the drawer above the transport bar: %+v", protect)
 	}
@@ -868,7 +886,7 @@ func TestDanmakuResultsKeepMarksAndActionsFixedWhileTitleScrolls(t *testing.T) {
 
 func TestDanmakuTitleWrapsWithReducedMotion(t *testing.T) {
 	const title = "这是一部片名特别长的示例电视剧"
-	tt := ui.NewTesterWith(func(c *ui.Context) { danmakuScrollingTitle(c, title) }, 96, 160,
+	tt := ui.NewTesterWith(func() { danmakuScrollingTitle(title) }, 96, 160,
 		ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
 	if bounds, ok := tt.Find(title); !ok || bounds.H <= 18 {
 		t.Fatalf("reduced motion should show the title on multiple lines: %+v", bounds)
@@ -964,11 +982,11 @@ func TestPortraitPlayerEpisodeStripScrolls(t *testing.T) {
 		t.Fatal("missing initial episode in the strip")
 	}
 	y := first.Y + first.H/2
-	tt.FingerDown(300, y)
-	tt.FingerMove(180, y)
-	tt.FingerMove(60, y)
-	tt.FingerMove(20, y)
-	tt.FingerUp(20, y)
+	tt.FingerDown(ui.Point{X: 300, Y: y})
+	tt.FingerMove(ui.Point{X: 180, Y: y})
+	tt.FingerMove(ui.Point{X: 60, Y: y})
+	tt.FingerMove(ui.Point{X: 20, Y: y})
+	tt.FingerUp(ui.Point{X: 20, Y: y})
 	later, ok := tt.Find("7")
 	if !ok || later.X >= 320 || s.player.epIdx != 0 {
 		t.Fatalf("swiping the episode strip should reveal later episodes without starting one: %+v", later)
@@ -1047,6 +1065,7 @@ func TestLiveSourceDeleteViaSettings(t *testing.T) {
 		s.deleteLiveSource(sources[0].ID)
 		synctest.Wait()
 	})
+	s.refresh()
 	tt.Frame()
 	if tt.HasText("测试频道表") || !tt.HasText("已删除直播源") {
 		t.Fatal("deleting should immediately update the management sheet")
@@ -1060,7 +1079,7 @@ func TestLiveImportFailureIsVisibleInsideSheet(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		start func(*shell)
-		view  func(*shell, *ui.Context)
+		view  func(*shell)
 	}{
 		{"直播", (*shell).startLiveImport, (*shell).importLiveSheet},
 		{"设置", (*shell).startSettingsLiveImport, (*shell).importLiveSheetSettings},
@@ -1074,7 +1093,7 @@ func TestLiveImportFailureIsVisibleInsideSheet(t *testing.T) {
 				tc.start(s)
 				synctest.Wait()
 			})
-			tt := ui.NewTester(func(c *ui.Context) { tc.view(s, c) }, 390, 750)
+			tt := ui.NewTester(func() { tc.view(s) }, 390, 750)
 			if !tt.HasText(importErrorText(app.ErrNoStore)) {
 				t.Fatal("the open import sheet should show the error")
 			}
@@ -1094,7 +1113,7 @@ func TestLivePlayerControlsInPortraitAndFullscreen(t *testing.T) {
 		{true, 568, 320},
 	} {
 		s.player.fullscreen = mode.fullscreen
-		tt := ui.NewTester(s.view, mode.width, mode.height)
+		tt := ui.NewTester(s.view, float32(mode.width), float32(mode.height))
 		if !tt.HasText("示例频道") || !tt.HasText("播放") {
 			t.Fatal("live player should show the channel and transport control")
 		}
@@ -1136,7 +1155,7 @@ func TestPosterGridFitsPhoneAndTablet(t *testing.T) {
 				{768, 1024, 5, 36},
 				{500, 1024, 4, 0},
 			} {
-				tt.SetSize(size.width, size.height)
+				tt.Resize(float32(size.width), float32(size.height))
 				tt.SetInsets(0, size.sideInset, 0, size.sideInset)
 				first, ok := tt.Find(titles[0])
 				lastInRow, lastOK := tt.Find(titles[size.columns-1])
@@ -1164,8 +1183,8 @@ func TestTabsCanBeTappedWithSystemInsets(t *testing.T) {
 			t.Fatalf("tab %q must be visible above the system bar: %+v", target.label, r)
 		}
 		x, y := r.X+r.W/2, r.Y+r.H/2
-		tt.FingerDown(x, y)
-		tt.FingerUp(x, y)
+		tt.FingerDown(ui.Point{X: x, Y: y})
+		tt.FingerUp(ui.Point{X: x, Y: y})
 		tt.Frame()
 		if s.tab != target.tab {
 			t.Fatalf("tap on %q left tab index at %d", target.label, s.tab)
@@ -1202,10 +1221,10 @@ func TestHomePostersScrollBehindTabBar(t *testing.T) {
 	if !ok {
 		t.Fatal("missing first poster")
 	}
-	tt.FingerDown(190, 500)
-	tt.FingerMove(190, 440)
-	tt.FingerMove(190, 400)
-	tt.FingerUp(190, 400)
+	tt.FingerDown(ui.Point{X: 190, Y: 500})
+	tt.FingerMove(ui.Point{X: 190, Y: 440})
+	tt.FingerMove(ui.Point{X: 190, Y: 400})
+	tt.FingerUp(ui.Point{X: 190, Y: 400})
 	moved, ok := tt.Find("示例 1")
 	if !ok || moved.Y >= first.Y || s.search.open {
 		t.Fatalf("swiping up should move the grid without opening a poster: before %+v, after %+v", first, moved)
@@ -1232,11 +1251,11 @@ func TestHomePostersScrollBehindTabBar(t *testing.T) {
 	// how far that takes depends on grid metrics.
 	withPoster := redThroughBar()
 	for i := 0; i < 40 && withPoster < 90; i++ {
-		tt.Scroll(190, 500, 0, 24)
+		tt.Scroll(ui.Point{X: 190, Y: 500}, 0, 24)
 		withPoster = redThroughBar()
 	}
 
-	tt.Scroll(190, 500, 0, 2000)
+	tt.Scroll(ui.Point{X: 190, Y: 500}, 0, 2000)
 	last, ok := tt.Find("最后一条简介")
 	if !ok || last.Y+last.H > tab.Y-8 {
 		t.Fatalf("last poster must scroll fully above the tab bar: %+v, tab %+v", last, tab)
@@ -1246,10 +1265,10 @@ func TestHomePostersScrollBehindTabBar(t *testing.T) {
 		t.Fatalf("red poster should show through the tab bar: with poster R=%d, at scroll end R=%d", withPoster, withoutPoster)
 	}
 
-	tt.Scroll(190, 500, 0, -2000)
-	tt.Scroll(190, 500, 0, 100)
-	tt.FingerDown(float32(x), float32(y))
-	tt.FingerUp(float32(x), float32(y))
+	tt.Scroll(ui.Point{X: 190, Y: 500}, 0, -2000)
+	tt.Scroll(ui.Point{X: 190, Y: 500}, 0, 100)
+	tt.FingerDown(ui.Point{X: float32(x), Y: float32(y)})
+	tt.FingerUp(ui.Point{X: float32(x), Y: float32(y)})
 	tt.Frame()
 	if s.tab != tabLibrary || s.search.open {
 		t.Fatal("tap on the tab bar should open the tab above the poster")
@@ -1283,7 +1302,7 @@ func TestOtherTabPagesScrollBehindTabBar(t *testing.T) {
 				t.Fatal("missing tab bar")
 			}
 			before := tt.Image()
-			tt.Scroll(160, 210, 0, 2000)
+			tt.Scroll(ui.Point{X: 160, Y: 210}, 0, 2000)
 			last, ok := tt.Find(tc.last)
 			if !ok || last.Y < 24 || last.Y+last.H > tab.Y-8 {
 				t.Fatalf("last item should be fully visible above the tab bar: %+v, tab %+v", last, tab)
@@ -1317,11 +1336,11 @@ func TestSettingsDisclaimerSitsAboveTabBar(t *testing.T) {
 			if tc.notice {
 				s.settings.notice = "示例通知：这是一段足够长的设置通知，用来检查文字换行时是否仍然给免责声明留出正确的空隙。"
 			}
-			tt := ui.NewTester(s.view, tc.width, tc.height)
+			tt := ui.NewTester(s.view, float32(tc.width), float32(tc.height))
 			tt.SetInsets(24, 0, 24, 0)
 			if tc.scroll {
 				before, _ := tt.Find(s.settings.notice)
-				tt.Scroll(160, 210, 0, 2000)
+				tt.Scroll(ui.Point{X: 160, Y: 210}, 0, 2000)
 				if after, ok := tt.Find(s.settings.notice); !ok || after != before {
 					t.Fatal("settings notice should stay visible while the page scrolls")
 				}
@@ -1406,8 +1425,8 @@ func TestLibraryChartTabsFillOneRowAndSwitchCharts(t *testing.T) {
 		}
 		prev = r
 		x, y := r.X+r.W/2, r.Y+r.H/2
-		tt.FingerDown(x, y)
-		tt.FingerUp(x, y)
+		tt.FingerDown(ui.Point{X: x, Y: y})
+		tt.FingerUp(ui.Point{X: x, Y: y})
 		tt.Frame()
 		if !tt.HasText(titles[i]) {
 			t.Fatalf("tapping %q should show %q", label, titles[i])
@@ -1416,16 +1435,14 @@ func TestLibraryChartTabsFillOneRowAndSwitchCharts(t *testing.T) {
 }
 
 func TestLibraryChartScrollTriggersOnlyNearEnd(t *testing.T) {
-	state := libraryState{scroll: ui.ScrollState{MaxY: 500}}
-	state.scroll.Y = 300
-	if state.scrolledNearEnd() {
+	var state libraryState
+	if state.scrolledNearEnd(300, 500) {
 		t.Fatal("should not load more while far from the bottom")
 	}
-	state.scroll.Y = 480
-	if !state.scrolledNearEnd() {
+	if !state.scrolledNearEnd(480, 500) {
 		t.Fatal("scrolling near the bottom should load the next page")
 	}
-	if state.scrolledNearEnd() {
+	if state.scrolledNearEnd(480, 500) {
 		t.Fatal("redrawing at the same offset should not load another page")
 	}
 }
@@ -1492,7 +1509,7 @@ func TestLongListsReachTheirLastResult(t *testing.T) {
 			if tt.HasText(last) {
 				t.Fatal("offscreen result was built before scrolling")
 			}
-			tt.Scroll(175, 350, 0, 100000)
+			tt.Scroll(ui.Point{X: 175, Y: 350}, 0, 100000)
 			if !tt.HasText(last) {
 				t.Fatal("last result is missing after scrolling to the end")
 			}

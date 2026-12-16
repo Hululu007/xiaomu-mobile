@@ -35,12 +35,15 @@ func TestPlayerBuffering(t *testing.T) {
 			s := fakeShell()
 			p := &playerState{fullscreen: layout.fullscreen, panel: layout.panel, live: layout.live}
 			s.player = p
-			tt := ui.NewTester(s.view, layout.width, layout.height)
+			var c *ui.Context
+			tt := ui.NewTester(func() { c = ui.Current(); s.view() }, float32(layout.width), float32(layout.height))
 			top, right, bottom, left := layout.insets[0], layout.insets[1], layout.insets[2], layout.insets[3]
 			tt.SetInsets(top, right, bottom, left)
-			p.bufferAfter = tt.Now().Add(playerStartBufferDelay)
+			p.bufferAfter = c.Now().Add(playerStartBufferDelay)
+			s.refresh()
 			tt.Frame()
-			tt.Advance(playerStartBufferDelay - time.Millisecond)
+			// Both Frame and Advance end with a 16 ms frame.
+			tt.Advance(playerStartBufferDelay - 33*time.Millisecond)
 			if tt.HasText(label) {
 				t.Fatal("short startup waits should stay clear")
 			}
@@ -73,12 +76,13 @@ func TestPlayerBuffering(t *testing.T) {
 			}
 
 			st := videoplayer.State{Ready: true, Playing: true, Position: time.Second}
-			p.updatePlaybackProgress(st, tt.Now())
+			p.updatePlaybackProgress(st, c.Now())
+			s.refresh()
 			tt.Frame()
 			if tt.HasText(label) {
 				t.Fatal("advancing playback should clear the hint immediately")
 			}
-			tt.Advance(playerStallBufferDelay - time.Millisecond)
+			tt.Advance(playerStallBufferDelay - 33*time.Millisecond)
 			if tt.HasText(label) {
 				t.Fatal("a short interruption during playback should stay clear")
 			}
@@ -87,28 +91,32 @@ func TestPlayerBuffering(t *testing.T) {
 				t.Fatal("a frozen position should show buffering even if Playing is true")
 			}
 			st.Playing = false
-			p.updatePlaybackProgress(st, tt.Now())
+			p.updatePlaybackProgress(st, c.Now())
+			s.refresh()
 			tt.Frame()
 			if !tt.HasText(label) {
 				t.Fatal("the engine can report Playing false while playback is still requested")
 			}
 			p.bufferAfter = time.Time{}
 			tt.Advance(playerStallBufferDelay)
+			s.refresh()
 			tt.Frame()
 			if tt.HasText(label) {
 				t.Fatal("a user pause should clear buffering")
 			}
-			p.bufferAfter = tt.Now()
+			p.bufferAfter = c.Now()
 			st.Ended = true
-			p.updatePlaybackProgress(st, tt.Now())
+			p.updatePlaybackProgress(st, c.Now())
+			s.refresh()
 			tt.Frame()
 			if tt.HasText(label) || p.playRequested() {
 				t.Fatal("normal completion should clear buffering")
 			}
-			p.bufferAfter = tt.Now()
+			p.bufferAfter = c.Now()
 			st.Ended = false
 			st.Error = "media error"
-			p.updatePlaybackProgress(st, tt.Now())
+			p.updatePlaybackProgress(st, c.Now())
+			s.refresh()
 			tt.Frame()
 			if tt.HasText(label) || p.playRequested() || !tt.HasText("重试") {
 				t.Fatal("a playback error should clear buffering and display retry")
@@ -135,8 +143,10 @@ func TestPlayerBufferingShowsCurrentDownloadSpeed(t *testing.T) {
 	s := fakeShell()
 	p := &playerState{opened: opened}
 	s.player = p
-	tt := ui.NewTester(s.view, 320, 700)
-	p.bufferAfter = tt.Now()
+	var c *ui.Context
+	tt := ui.NewTester(func() { c = ui.Current(); s.view() }, 320, 700)
+	p.bufferAfter = c.Now()
+	s.refresh()
 	tt.Frame()
 	if !tt.HasText("视频缓冲") || tt.HasText("0 B/s") {
 		t.Fatal("only the ring should appear before the first sample")
@@ -161,7 +171,8 @@ func TestPlayerBufferingShowsCurrentDownloadSpeed(t *testing.T) {
 	if !tt.HasText("0 B/s") || tt.HasText("1.2 MB/s") {
 		t.Fatal("a full interval without new data should display zero speed")
 	}
-	p.updatePlaybackProgress(videoplayer.State{Playing: true, Position: time.Second}, tt.Now())
+	p.updatePlaybackProgress(videoplayer.State{Playing: true, Position: time.Second}, c.Now())
+	s.refresh()
 	tt.Frame()
 	if tt.HasText("视频缓冲") || tt.HasText("0 B/s") {
 		t.Fatal("resumed playback should clear the hint and the speed")

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/plugins/videoplayer"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/arixbit/xiaomu-mobile/internal/danmaku"
@@ -21,6 +22,7 @@ func TestDanmakuOverlayFontSizes(t *testing.T) {
 		want    float32
 	}{{p.dmPrefs.Size, 18.7}, {16, 13.6}, {30, 25.5}} {
 		p.dmPrefs.Size = tc.setting
+		p.dmLayer.Repaint()
 		tt.Frame()
 		if p.dmMeasureSize != tc.want || p.dmLayoutSize != tc.want {
 			t.Errorf("size %g: measured at %g and drawn at %g, want %g", tc.setting, p.dmMeasureSize, p.dmLayoutSize, tc.want)
@@ -38,6 +40,7 @@ func TestDanmakuPositionStaysFixedWhenControlsToggle(t *testing.T) {
 	empty := bytes.Clone(tt.Image().Pix)
 
 	p.dmScreen.Reset([]danmaku.Comment{{Mode: 5, Color: 0xffffff, Text: "Danmaku"}})
+	p.dmLayer.Repaint()
 	tt.Frame()
 	hidden := bytes.Clone(tt.Image().Pix)
 	if bytes.Equal(hidden, empty) {
@@ -147,28 +150,25 @@ func TestSyncPlaybackClockSmoothAndMonotonic(t *testing.T) {
 	}
 }
 
-func TestNeedsStateInvalidateSkipsSteadyProgress(t *testing.T) {
-	p := &playerState{}
+func TestPlayerLayoutChangesOnlyForVideoAndTimeline(t *testing.T) {
 	prev := videoplayer.State{Ready: true, Playing: true, Position: 10 * time.Second, Duration: time.Minute, Width: 1280, Height: 720}
 	next := prev
 	next.Position = 10*time.Second + 250*time.Millisecond
-
-	if p.needsStateInvalidate(prev, next, false, false, false, false) {
-		t.Fatal("steady progress with hidden controls should not force full UI invalidation")
+	if playerLayoutChanged(prev, next) {
+		t.Fatal("position updates must not replace the video view")
 	}
-	if !p.needsStateInvalidate(prev, next, false, false, false, true) {
-		t.Fatal("visible controls must invalidate to update seek bar and clock")
+	next.Playing = false
+	if playerLayoutChanged(prev, next) {
+		t.Fatal("pausing must not replace the video view")
 	}
-	if !p.needsStateInvalidate(prev, next, false, false, true, false) {
-		t.Fatal("clock jump must invalidate to wake danmaku overlay")
+	next.Width = 1920
+	if !playerLayoutChanged(prev, next) {
+		t.Fatal("video resize must update the picture bounds")
 	}
-	if !p.needsStateInvalidate(prev, next, false, true, false, false) {
-		t.Fatal("buffering transition must invalidate")
-	}
-	paused := next
-	paused.Playing = false
-	if !p.needsStateInvalidate(prev, paused, false, false, false, false) {
-		t.Fatal("play/pause transition must invalidate")
+	next = prev
+	next.Duration += time.Minute
+	if !playerLayoutChanged(prev, next) {
+		t.Fatal("duration change must update the seek range")
 	}
 }
 
@@ -205,8 +205,8 @@ func TestDanmakuLayoutSingleShapeAndEviction(t *testing.T) {
 
 	area := ui.Rect{W: 800, H: 400}
 	sprites := p.dmScreen.Frame(500*time.Millisecond, area.W, area.H, 22, 1, p.measureFn())
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Box(c).Size(800, 400).Draw(func(paint *ui.Painter, _ ui.Rect) {
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Width(800), s.Height(400)).Draw(func(paint *ui.Painter, _ ui.Rect) {
 			p.paintDanmaku(paint, area, sprites, 22, 0.85)
 		})
 	}, 800, 400)

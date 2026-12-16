@@ -8,6 +8,7 @@ package main
 import (
 	"context"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/arixbit/xiaomu-mobile/internal/douban"
@@ -30,13 +31,12 @@ type libraryState struct {
 	chartLoading [len(chartTabs)]bool
 	chartErr     [len(chartTabs)]string
 
-	scroll      ui.ScrollState
+	scroll      *ui.ScrollState
 	lastScrollY float32
 	notice      string
 }
 
-func (l *libraryState) scrolledNearEnd() bool {
-	y, end := l.scroll.Y, l.scroll.MaxY
+func (l *libraryState) scrolledNearEnd(y, end float32) bool {
 	// Look for forward scrolling so a redraw at the old bottom cannot load an extra page.
 	movedForward := y > l.lastScrollY
 	l.lastScrollY = y
@@ -107,40 +107,44 @@ func (s *shell) loadChart(tab int, next bool) {
 	})
 }
 
-func (s *shell) libraryView(c *ui.Context) {
+func (s *shell) libraryView() {
 	if !s.library.started {
 		s.library.started = true
 		s.loadLibrary()
 	}
-	ui.Column(c).Fill().Children(func() {
-		noticeBanner(c, s.library.notice, 8, 0)
-		pageScroll(c).TrackScroll(&s.library.scroll).Children(func() {
-			ui.Column(c).FillWidth().Padding(0, 0, tabPageBottomPadding, 0).Children(func() {
-				sectionTitle(c, "我的追剧")
-				s.favoritesSection(c)
-				sectionTitle(c, "豆瓣榜单")
-				s.chartSection(c)
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		noticeBanner(s.library.notice, 8, 0)
+		pageScroll().TrackScroll(keepScroll(&s.library.scroll)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(0, 0, tabPageBottomPadding, 0)).Children(func() {
+				sectionTitle("我的追剧")
+				s.favoritesSection()
+				sectionTitle("豆瓣榜单")
+				s.chartSection()
 			})
 		})
 	})
 	tab := s.library.chartTab
-	if s.library.scrolledNearEnd() && s.library.chartErr[tab] == "" {
-		s.loadChart(tab, true)
-	}
+	scroll := s.library.scroll
+	ui.Watch(func() float32 { return scroll.Y() }, func(y, _ float32) {
+		if s.library.scrolledNearEnd(y, scroll.MaxY()) && s.library.chartErr[tab] == "" && s.library.chartFeeds[tab].HasMore() && !s.library.chartLoading[tab] {
+			s.loadChart(tab, true)
+			s.refresh()
+		}
+	})
 }
 
-func (s *shell) favoritesSection(c *ui.Context) {
+func (s *shell) favoritesSection() {
 	switch {
 	case s.library.favsLoading && !s.library.favsLoaded:
-		skelCWStrip(c)
+		skelCWStrip()
 	case s.library.favsErr != "":
-		retryBlock(c, s.library.favsErr, 12, 16, s.loadFavorites)
+		s.retryBlock(s.library.favsErr, 12, 16, s.loadFavorites)
 	case len(s.library.favs) == 0:
-		ui.Text(c, "还没追剧，在详情页点「追剧」就会出现在这里").FontSize(14).TextColor(colMuted).Padding(12, 16)
+		ui.Text("还没追剧，在详情页点「追剧」就会出现在这里").Style(style.FontSize(14), style.TextColor(colMuted), style.Padding(12, 16))
 	default:
-		ui.ScrollHorizontal(c).FillWidth().Gap(10).Padding(4, 16, 4, 16).Children(func() {
-			for i, card := range s.library.favs {
-				s.favCardView(c.Key(i), card)
+		ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Width(style.Fill), style.Gap(10), style.Padding(4, 16, 4, 16)).Children(func() {
+			for _, card := range s.library.favs {
+				s.favCardView(card)
 			}
 		})
 	}
@@ -148,27 +152,26 @@ func (s *shell) favoritesSection(c *ui.Context) {
 
 // favCardView: portrait poster with an optional 有新集 badge, title
 // and progress line below (prototype follow strip).
-func (s *shell) favCardView(c *ui.Context, card favCard) {
+func (s *shell) favCardView(card favCard) {
 	const w = 104
-	col := ui.Column(c).Width(w).Shrink(0).Gap(4)
+	col := ui.Column().Style(style.Width(w), style.NoShrink(true), style.Gap(4))
 	col.Children(func() {
 		if card.Badge == "" {
-			posterImage(c, card.Pic, 300).Width(w).AspectRatio(3.0 / 4.2).Radius(9)
+			posterImage(card.Pic, 300).Style(style.Width(w), style.AspectRatio(3.0/4.2), style.Radius(9))
 		} else {
-			ui.Box(c).Width(w).AspectRatio(3.0 / 4.2).Children(func() {
-				posterImage(c, card.Pic, 300).Fill().Radius(9)
-				ui.Text(c, card.Badge).FontSize(10).Bold().TextColor(colText).
-					Background(colAccent).Radius(6).Padding(2, 6).Margin(6)
+			ui.Box().Style(style.Width(w), style.AspectRatio(3.0/4.2)).Children(func() {
+				posterImage(card.Pic, 300).Style(style.Width(style.Fill), style.Height(style.Fill), style.Radius(9))
+				ui.Text(card.Badge).Style(style.FontSize(10), style.FontWeight(style.Bold), style.TextColor(colText), style.Background(colAccent), style.Radius(6), style.Padding(2, 6), style.Margin(6))
 			})
 		}
-		ui.Text(c, card.Title).FontSize(12).TextColor(colText).SingleLine().MaxLines(1)
+		ui.Text(card.Title).Style(style.FontSize(12), style.TextColor(colText), style.SingleLine(true), style.MaxLines(1))
 		if card.Progress != "" {
-			ui.Text(c, card.Progress).FontSize(11).TextColor(colMuted).SingleLine().MaxLines(1)
+			ui.Text(card.Progress).Style(style.FontSize(11), style.TextColor(colMuted), style.SingleLine(true), style.MaxLines(1))
 		}
 	})
-	if col.Clicked() {
+	col.OnClick(s.action(func() {
 		s.openFavorite(card)
-	}
+	}))
 }
 
 // openFavorite opens the detail page on the favorite's saved site;
@@ -194,49 +197,51 @@ func (s *shell) openFavorite(card favCard) {
 	})
 }
 
-func (s *shell) chartSection(c *ui.Context) {
-	ui.Row(c).FillWidth().Padding(10, 16, 0, 16).Gap(8).Children(func() {
+func (s *shell) chartSection() {
+	ui.Row().Style(style.Width(style.Fill), style.Padding(10, 16, 0, 16), style.Gap(8)).Children(func() {
 		for i, tab := range chartTabs {
-			item := chip(c.Key(i), tab.label, s.library.chartTab == i).
-				Grow(1).Basis(0).MinWidth(0).Padding(5, 4).TextAlign(ui.Center)
-			if item.Clicked() && s.library.chartTab != i {
-				s.library.chartTab = i
-				if !s.library.chartLoaded[i] {
-					s.loadChart(i, false)
+			item := chip(tab.label, s.library.chartTab == i).
+				Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Padding(5, 4), style.TextAlign(style.Center))
+			item.OnClick(s.action(func() {
+				if s.library.chartTab != i {
+					s.library.chartTab = i
+					if !s.library.chartLoaded[i] {
+						s.loadChart(i, false)
+					}
 				}
-			}
+			}))
 		}
 	})
 	tab := s.library.chartTab
 	switch {
 	case s.library.chartLoading[tab] && len(s.library.charts[tab]) == 0:
-		skelPosterGrid(c)
+		skelPosterGrid()
 	case len(s.library.charts[tab]) == 0 && s.library.chartErr[tab] != "":
-		retryBlock(c, s.library.chartErr[tab], 12, 16, func() { s.loadChart(tab, false) })
+		s.retryBlock(s.library.chartErr[tab], 12, 16, func() { s.loadChart(tab, false) })
 	case len(s.library.charts[tab]) == 0:
-		ui.Text(c, "暂时没有榜单内容").FontSize(14).TextColor(colMuted).Padding(12, 16)
+		ui.Text("暂时没有榜单内容").Style(style.FontSize(14), style.TextColor(colMuted), style.Padding(12, 16))
 	default:
-		posterGrid(c).Children(func() {
-			for i, card := range s.library.charts[tab] {
-				if posterCell(c.Key(i), card).Clicked() {
+		posterGrid().Children(func() {
+			for _, card := range s.library.charts[tab] {
+				posterCell(card).OnClick(s.action(func() {
 					s.openDiscoveryDetail(card)
-				}
+				}))
 			}
 		})
 		if s.library.chartFeeds[tab].HasMore() {
-			ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(12, 16).Gap(6).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Padding(12, 16), style.Gap(6)).Children(func() {
 				switch {
 				case s.library.chartLoading[tab]:
-					ui.Text(c, "正在加载下一页…").FontSize(13).TextColor(colMuted)
+					ui.Text("正在加载下一页…").Style(style.FontSize(13), style.TextColor(colMuted))
 				case s.library.chartErr[tab] != "":
-					ui.Text(c, s.library.chartErr[tab]).FontSize(13).TextColor(colMuted)
-					if ui.Button(c, "重试").Clicked() {
+					ui.Text(s.library.chartErr[tab]).Style(style.FontSize(13), style.TextColor(colMuted))
+					ui.Button("重试").OnClick(s.action(func() {
 						s.loadChart(tab, true)
-					}
+					}))
 				default:
-					if ui.Button(c, "加载更多").Clicked() {
+					ui.Button("加载更多").OnClick(s.action(func() {
 						s.loadChart(tab, true)
-					}
+					}))
 				}
 			})
 		}

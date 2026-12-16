@@ -37,6 +37,6 @@ func BenchmarkHomeScroll(b *testing.B) {
 		if i%2 == 1 {
 			dy = -dy
 		}
-		tt.Scroll(190, 500, 0, dy)
+		tt.Scroll(ui.Point{X: 190, Y: 500}, 0, dy)
 	}
 }

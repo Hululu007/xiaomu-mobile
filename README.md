@@ -107,7 +107,7 @@ CI 已能构建 iOS 模拟器版本。真机 IPA 将在免费账号自签、安�
 移动版用 Go 和 [MyGo](https://github.com/egoist/mygo) 构建界面与安装包。iOS 和 Android 优先使用 [mygo-player](https://github.com/arixbit/mygo-player)（libmpv），初始化或打开媒体失败时回退到系统播放器。两种播放器的媒体请求都经本机代理转发。JS 规则由 Goja 执行，Android 的 jar 蜘蛛通过 Kotlin 桥接。
 
 ```sh
-go install github.com/egoist/mygo/cmd/mygo@v0.11.1
+go install github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.13
 mygo doctor
 sh scripts/mygo-android.sh dev -platform android
 sh scripts/mygo-android.sh build -platform android

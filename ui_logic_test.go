@@ -114,7 +114,7 @@ func TestPlaybackStaysPausedWhenAppReturns(t *testing.T) {
 		t.Fatal("returning to the app should leave playback paused")
 	}
 	p.vp.Position = 0 // a late report from the interrupted player
-	if p.canRecordPosition() || p.startPos != 19 || !s.controlsVisible(p) {
+	if p.canRecordPosition() || p.startPos != 19 || !p.controlsVisible(time.Now()) {
 		t.Fatal("returning should expose Play and keep the pre-lock position despite a stale player report")
 	}
 	p.seekPlayback(&picturePlaybackLog{}, 27*time.Second)

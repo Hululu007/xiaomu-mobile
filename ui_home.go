@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/arixbit/xiaomu-mobile/internal/app"
@@ -84,29 +85,30 @@ func (s *shell) loadHot() {
 	})
 }
 
-func (s *shell) homeView(c *ui.Context) {
-	ui.Column(c).Fill().Children(func() {
-		s.homeHeader(c)
-		s.showResumeNotice(c)
-		pageScroll(c).Children(func() {
-			ui.Column(c).FillWidth().Padding(0, 0, tabPageBottomPadding, 0).Children(func() {
-				s.homeSections(c)
+func (s *shell) homeView() {
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		s.homeHeader()
+		s.showResumeNotice()
+		pageScroll().TrackScroll(keepScroll(&s.homeScroll)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(0, 0, tabPageBottomPadding, 0)).Children(func() {
+				s.homeSections()
 			})
 		})
 	})
 }
 
-func (s *shell) showResumeNotice(c *ui.Context) {
+func (s *shell) showResumeNotice() {
 	if s.home.resumeNotice == "" {
 		return
 	}
-	ui.Column(c).FillWidth().AlignItems(ui.Start).Gap(6).Background(colAccentSft).
-		Radius(8).Padding(8, 12).Margin(8, 16, 0, 16).Children(func() {
-		ui.Text(c, s.home.resumeNotice).FontSize(13).TextColor(colAccentLt)
-		if s.home.resumeTitle != "" && ui.Button(c, "搜索同名影片").Clicked() {
-			title := s.home.resumeTitle
-			s.home.resumeNotice, s.home.resumeTitle = "", ""
-			s.searchTitle(title)
+	ui.Column().Style(style.Width(style.Fill), style.Align(style.Start), style.Gap(6), style.Background(colAccentSft), style.Radius(8), style.Padding(8, 12), style.Margin(8, 16, 0, 16)).Children(func() {
+		ui.Text(s.home.resumeNotice).Style(style.FontSize(13), style.TextColor(colAccentLt))
+		if s.home.resumeTitle != "" {
+			ui.Button("搜索同名影片").OnClick(s.action(func() {
+				title := s.home.resumeTitle
+				s.home.resumeNotice, s.home.resumeTitle = "", ""
+				s.searchTitle(title)
+			}))
 		}
 	})
 }
@@ -114,47 +116,46 @@ func (s *shell) showResumeNotice(c *ui.Context) {
 // homeHeader: logo + 小幕 on the left, search capsule on the right,
 // side by side (prototype home top bar). The capsule is a button
 // into the search page, not an input.
-func (s *shell) homeHeader(c *ui.Context) {
-	ui.Row(c).FillWidth().Padding(10, 16, 6, 16).Gap(10).AlignItems(ui.Center).Shrink(0).Children(func() {
-		ui.Row(c).Gap(7).AlignItems(ui.Center).Shrink(0).Children(func() {
+func (s *shell) homeHeader() {
+	ui.Row().Style(style.Width(style.Fill), style.Padding(10, 16, 6, 16), style.Gap(10), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		ui.Row().Style(style.Gap(7), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 			if src := logoImage(); src != nil {
-				ui.Image(c, src).Size(26, 26).Radius(6).Shrink(0)
+				ui.Image(func() ui.ImageSource { return src }).Style(style.Width(26), style.Height(26), style.Radius(6), style.NoShrink(true))
 			}
-			ui.Text(c, "小幕").FontSize(19).Bold().LetterSpacing(1.1).TextColor(colText).Shrink(0)
+			ui.Text("小幕").Style(style.FontSize(19), style.FontWeight(style.Bold), style.LetterSpacing(1.1), style.TextColor(colText), style.NoShrink(true))
 		})
-		box := ui.Row(c).Grow(1).Basis(0).Height(38).AlignItems(ui.Center).Gap(8).
-			Radius(999).Padding(0, 13)
-		liquidGlassChrome(c, box).Children(func() {
-			iconBox(c, 20, colMuted, iconSearch)
-			ui.Text(c, "搜索影片、演员…").FontSize(13.5).TextColor(colMuted).SingleLine().MaxLines(1)
+		box := ui.Row().Style(style.Grow(1), style.Basis(0), style.Height(38), style.Align(style.Center), style.Gap(8), style.Radius(999), style.Padding(0, 13))
+		liquidGlassChrome(box).Children(func() {
+			iconBox(20, colMuted, iconSearch)
+			ui.Text("搜索影片、演员…").Style(style.FontSize(13.5), style.TextColor(colMuted), style.SingleLine(true), style.MaxLines(1))
 		})
-		if box.Clicked() {
+		box.OnClick(s.action(func() {
 			s.openSearch()
-		}
+		}))
 	})
 }
 
-func (s *shell) homeSections(c *ui.Context) {
+func (s *shell) homeSections() {
 	if showContinueSection(s.home.cw) {
-		sectionTitle(c, "继续观看")
-		ui.ScrollHorizontal(c).FillWidth().Gap(10).Padding(4, 16, 4, 16).Children(func() {
-			for i, card := range s.home.cw {
-				s.cwCardView(c.Key(i), card)
+		sectionTitle("继续观看")
+		ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Width(style.Fill), style.Gap(10), style.Padding(4, 16, 4, 16)).Children(func() {
+			for _, card := range s.home.cw {
+				s.cwCardView(card)
 			}
 		})
 	}
-	sectionTitle(c, "实时热门")
+	sectionTitle("实时热门")
 	switch {
 	case s.home.hotLoading && len(s.home.hot) == 0:
-		skelPosterGrid(c)
+		skelPosterGrid()
 	case s.home.hotErr != "":
-		retryBlock(c, s.home.hotErr, 12, 16, s.loadHot)
+		s.retryBlock(s.home.hotErr, 12, 16, s.loadHot)
 	case len(s.home.hot) == 0:
-		ui.Text(c, "暂时没有热门内容").FontSize(14).TextColor(colMuted).Padding(12, 16)
+		ui.Text("暂时没有热门内容").Style(style.FontSize(14), style.TextColor(colMuted), style.Padding(12, 16))
 	default:
-		posterGrid(c).Children(func() {
-			for i, card := range s.home.hot {
-				s.hotCardView(c.Key(i), card)
+		posterGrid().Children(func() {
+			for _, card := range s.home.hot {
+				s.hotCardView(card)
 			}
 		})
 	}
@@ -162,27 +163,31 @@ func (s *shell) homeSections(c *ui.Context) {
 
 const posterGridGutter, posterGridGap = 16, 10
 
-func posterGridColumns(c *ui.Context) int {
+func posterGridColumns() int {
+	c := ui.Current()
 	const maxPosterWidth = 125
-	width, _ := c.Size()
-	_, right, _, left := c.SafeArea()
+	width := c.Size().Peek().Width
+	insets := c.SafeArea().Peek()
+	right, left := insets.Right, insets.Left
 	available := width - left - right - 2*posterGridGutter
 	return max(4, int(math.Ceil(float64(available+posterGridGap)/(maxPosterWidth+posterGridGap))))
 }
 
-func posterGrid(c *ui.Context) ui.Element {
-	return ui.Grid(c).Columns(posterGridColumns(c)).Gap(posterGridGap).Padding(10, posterGridGutter).FillWidth()
+func posterGrid() ui.Element {
+	return ui.Box().Style(style.Columns(style.Repeat(posterGridColumns(), style.Fr(1))), style.Gap(posterGridGap), style.Padding(10, posterGridGutter), style.Width(style.Fill))
 }
 
-func sectionTitle(c *ui.Context, title string) {
-	ui.Text(c, title).FontSize(16).Bold().TextColor(colText).Padding(16, 16, 4, 16)
+func sectionTitle(title string) {
+	ui.Text(title).Style(style.FontSize(16), style.FontWeight(style.Bold), style.TextColor(colText), style.Padding(16, 16, 4, 16))
 }
 
 // cwCardView: top-bottom card sized so 2.5 show per row — 16:9 still,
 // title, episode, progress bar below (prototype final rules).
-func (s *shell) cwCardView(c *ui.Context, card cwCard) {
-	width, _ := c.Size()
-	_, right, _, left := c.SafeArea()
+func (s *shell) cwCardView(card cwCard) {
+	c := ui.Current()
+	width := c.Size().Peek().Width
+	insets := c.SafeArea().Peek()
+	right, left := insets.Right, insets.Left
 	w := (width-left-right-16)/2.5 - 10
 	if w < 110 {
 		w = 110
@@ -190,27 +195,27 @@ func (s *shell) cwCardView(c *ui.Context, card cwCard) {
 	if w > 200 {
 		w = 200
 	}
-	col := ui.Column(c).Width(w).Shrink(0).Gap(4)
+	col := ui.Column().Style(style.Width(w), style.NoShrink(true), style.Gap(4))
 	col.Children(func() {
-		s.resumeArtwork(c, card).Width(w).Height(w * 9 / 16).Radius(9).Background(colPlaceholder)
-		ui.Text(c, card.Title).FontSize(13).TextColor(colText).SingleLine().MaxLines(1)
+		s.resumeArtwork(card).Style(style.Width(w), style.Height(w*9/16), style.Radius(9), style.Background(colPlaceholder))
+		ui.Text(card.Title).Style(style.FontSize(13), style.TextColor(colText), style.SingleLine(true), style.MaxLines(1))
 		if card.Episode != "" {
-			ui.Text(c, card.Episode).FontSize(11).TextColor(colMuted).SingleLine().MaxLines(1)
+			ui.Text(card.Episode).Style(style.FontSize(11), style.TextColor(colMuted), style.SingleLine(true), style.MaxLines(1))
 		}
 		if source := s.resumeMediaSource(card); source != "" {
-			ui.Text(c, source).FontSize(11).TextColor(colMuted).SingleLine().MaxLines(1)
+			ui.Text(source).Style(style.FontSize(11), style.TextColor(colMuted), style.SingleLine(true), style.MaxLines(1))
 		}
-		progressBar(c, card.Progress)
+		progressBar(card.Progress)
 	})
-	if col.Clicked() {
+	col.OnClick(s.action(func() {
 		s.resumeCard(card)
-	}
+	}))
 }
 
-func (s *shell) resumeArtwork(c *ui.Context, card cwCard) ui.Element {
+func (s *shell) resumeArtwork(card cwCard) *ui.ImageElement {
 	if card.Kind == store.HistoryKindMedia && s.svc != nil {
 		key := fmt.Sprintf("resume:%s:%s:%s:%t", card.SiteKey, card.MediaUser, card.VideoID, card.Frame != nil)
-		return posterImageFit(c, key, key, 450, ui.Contain, card.Frame, func() (ui.ImageSource, error) {
+		return posterImageFit(key, key, 450, ui.Contain, card.Frame, func() (ui.ImageSource, error) {
 			if session, err := s.svc.MediaSessionForHistory(card.SiteKey, card.MediaUser); err == nil {
 				ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 				defer cancel()
@@ -235,7 +240,7 @@ func (s *shell) resumeArtwork(c *ui.Context, card cwCard) ui.Element {
 		})
 	}
 	if card.Frame != nil {
-		return posterImageFit(c, card.Pic, "resume-cover:"+card.Pic, 450, ui.Contain, card.Frame, func() (ui.ImageSource, error) {
+		return posterImageFit(card.Pic, "resume-cover:"+card.Pic, 450, ui.Contain, card.Frame, func() (ui.ImageSource, error) {
 			cover, err := posters.download(card.Pic, 450)
 			if err == nil && landscapeArtwork(cover) {
 				return cover, nil
@@ -243,7 +248,7 @@ func (s *shell) resumeArtwork(c *ui.Context, card cwCard) ui.Element {
 			return nil, err
 		})
 	}
-	return posterImageFit(c, card.Pic, card.Pic, 450, ui.Contain, nil, nil)
+	return posterImageFit(card.Pic, card.Pic, 450, ui.Contain, nil, nil)
 }
 
 func landscapeArtwork(src ui.ImageSource) bool {
@@ -405,19 +410,19 @@ func storeHistoryOf(card cwCard) store.History {
 }
 
 // progressBar is the thin accent-on-track bar under a card.
-func progressBar(c *ui.Context, frac float64) {
+func progressBar(frac float64) {
 	if frac < 0 {
 		frac = 0
 	}
 	if frac > 1 {
 		frac = 1
 	}
-	ui.Row(c).FillWidth().Height(3).Radius(2).Background(ui.RGBA(255, 255, 255, 0.12)).Clip().Children(func() {
+	ui.Row().Style(style.Width(style.Fill), style.Height(3), style.Radius(2), style.Background(style.RGBA(255, 255, 255, 0.12)), style.Overflow(style.Clip)).Children(func() {
 		if frac > 0 {
-			ui.Box(c).Grow(float32(frac)).Basis(0).Height(3).Background(colAccent)
+			ui.Box().Style(style.Grow(float32(frac)), style.Basis(0), style.Height(3), style.Background(colAccent))
 		}
 		if frac < 1 {
-			ui.Box(c).Grow(float32(1 - frac)).Basis(0).Height(3)
+			ui.Box().Style(style.Grow(float32(1-frac)), style.Basis(0), style.Height(3))
 		}
 	})
 }
@@ -425,22 +430,22 @@ func progressBar(c *ui.Context, frac float64) {
 // hotCardView: borderless rounded poster, title + meta below on the
 // background (prototype poster rules: no border/shadow/card backing,
 // no genre label). The detail page looks up playback sources after opening.
-func (s *shell) hotCardView(c *ui.Context, card hotCard) {
-	if posterCell(c, card).Clicked() {
+func (s *shell) hotCardView(card hotCard) {
+	posterCell(card).OnClick(s.action(func() {
 		s.openDiscoveryDetail(card)
-	}
+	}))
 }
 
 // posterCell is the shared borderless poster cell （主页实时热门 /
 // 片库豆瓣榜单）: rounded poster only, title + meta below on the
 // background. The caller handles the tap.
-func posterCell(c *ui.Context, card hotCard) ui.Element {
-	col := ui.Column(c).Gap(4)
+func posterCell(card hotCard) ui.Element {
+	col := ui.Column().Style(style.Gap(4))
 	col.Children(func() {
-		posterImage(c, card.Cover, 300).FillWidth().AspectRatio(3.0 / 4.2).Radius(9)
-		ui.Text(c, card.Title).FontSize(12).TextColor(colText).SingleLine().MaxLines(1)
+		posterImage(card.Cover, 300).Style(style.Width(style.Fill), style.AspectRatio(3.0/4.2), style.Radius(9))
+		ui.Text(card.Title).Style(style.FontSize(12), style.TextColor(colText), style.SingleLine(true), style.MaxLines(1))
 		if card.Meta != "" {
-			ui.Text(c, card.Meta).FontSize(10).TextColor(colMuted).SingleLine().MaxLines(1)
+			ui.Text(card.Meta).Style(style.FontSize(10), style.TextColor(colMuted), style.SingleLine(true), style.MaxLines(1))
 		}
 	})
 	return col

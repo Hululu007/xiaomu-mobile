@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/arixbit/xiaomu-mobile/internal/app"
@@ -60,8 +61,8 @@ type detailState struct {
 	resume    store.History
 	hasResume bool
 
-	epScroll ui.ScrollState
-	cancel   context.CancelFunc
+	scroll, epScroll *ui.ScrollState
+	cancel           context.CancelFunc
 }
 
 // openDetail opens the detail page on sources[idx] (the tapped
@@ -240,20 +241,22 @@ func (s *shell) closeDetail() {
 	s.detail = nil
 }
 
-func (s *shell) detailView(c *ui.Context) {
+func (s *shell) detailView() {
+	c := ui.Current()
 	d := s.detail
-	top, right, bottom, left := c.SafeArea()
-	ui.Overlay(c, func() {
-		ui.Box(c).Absolute().Top(0).Right(0).Bottom(0).Left(0).Draw(drawBackdrop)
-		ui.Scroll(c).Absolute().Top(0).Right(right).Bottom(bottom).Left(left).Children(func() {
-			ui.Column(c).FillWidth().Padding(0, 0, detailTail, 0).Children(func() {
-				s.detailHeader(c, d)
+	insets := c.SafeArea().Peek()
+	top, right, bottom, left := insets.Top, insets.Right, insets.Bottom, insets.Left
+	ui.Overlay(func() {
+		ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Right(0), style.Bottom(0), style.Left(0)).Draw(drawBackdrop)
+		ui.ScrollView().TrackScroll(keepScroll(&d.scroll)).Style(style.Position(style.Absolute), style.Top(0), style.Right(right), style.Bottom(bottom), style.Left(left)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(0, 0, detailTail, 0)).Children(func() {
+				s.detailHeader(d)
 				switch {
 				case d.err != "":
 					if len(d.sources) > 0 {
-						s.sourcesSection(c, d)
+						s.sourcesSection(d)
 					}
-					retryBlock(c, d.err, 12, 16, func() {
+					s.retryBlock(d.err, 12, 16, func() {
 						if len(d.sources) == 0 {
 							s.findDetailSources(d)
 						} else {
@@ -261,25 +264,25 @@ func (s *shell) detailView(c *ui.Context) {
 						}
 					})
 				case d.findingSources && len(d.sources) == 0, d.loading && d.detail.Name == "":
-					s.detailLoadingStack(c, d)
+					s.detailLoadingStack(d)
 				default:
-					s.detailBody(c, d)
+					s.detailBody(d)
 				}
 			})
 		})
 		// The poster runs under the status icons. The fade keeps them
 		// readable without a separate bar.
-		ui.Box(c).Absolute().Top(0).Right(0).Left(0).Height(max(top+44, 88)).
-			LinearGradient(topBarGradient).PassThrough()
-		ui.Row(c).Absolute().Top(top + 8).Left(left + 14).PassThrough().Children(func() {
-			if backControl(c, "返回").Clicked() {
+		ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Right(0), style.Left(0), style.Height(max(top+44, 88)), ui.GradientFill(topBarGradient)).PassThrough(true)
+		ui.Row().Style(style.Position(style.Absolute), style.Top(top+8), style.Left(left+14)).PassThrough(true).Children(func() {
+			backControl("返回").OnClick(s.action(func() {
 				s.closeDetail()
-			}
+			}))
 		})
 	})
 }
 
-func (s *shell) detailHeader(c *ui.Context, d *detailState) {
+func (s *shell) detailHeader(d *detailState) {
+	c := ui.Current()
 	title := d.detail.Name
 	if title == "" {
 		title = d.hint
@@ -288,25 +291,22 @@ func (s *shell) detailHeader(c *ui.Context, d *detailState) {
 	if pic == "" {
 		pic = d.detail.Pic
 	}
-	_, height := c.Size()
-	_, _, bottom, _ := c.SafeArea()
+	height := c.Size().Peek().Height
+	bottom := c.SafeArea().Peek().Bottom
 	heroHeight := d.detailHeroHeight(max(height-bottom, 0))
 	seam := float32(1)
 	if height > 0 {
 		seam = heroHeight / height
 	}
-	ui.Box(c).FillWidth().Height(heroHeight).Shrink(0).Clip().LinearGradient(detailPosterWash(backdropColor(seam))).Children(func() {
+	ui.Box().Style(style.Width(style.Fill), style.Height(heroHeight), style.NoShrink(true), style.Overflow(style.Clip), ui.GradientFill(detailPosterWash(backdropColor(seam)))).Children(func() {
 		if pic != "" {
 			// The wash sits behind the picture. Masking the picture (instead
 			// of laying a gradient on top of it) is what makes the lower half
 			// actually disappear: the image would otherwise cover that layer.
-			largePosterImage(c, pic).Absolute().Left(0).Right(0).Top(0).Bottom(0).
-				Background(ui.Transparent).ObjectPosition(0.5, 0.28).
-				MaskLinearGradient(detailPosterMask())
+			largePosterImage(pic).ObjectPosition(0.5, 0.28).Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0), style.Bottom(0), style.Background(style.Transparent)).Mask(ui.Mask{Image: detailPosterMask()})
 		}
-		ui.Column(c).Absolute().Left(16).Right(16).Bottom(28).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, title).FontSize(27).Bold().TextColor(colText).TextAlign(ui.Center).
-				TextShadow(0, 2, 10, ui.RGBA(0, 0, 0, 0.55)).FillWidth().MaxLines(2)
+		ui.Column().Style(style.Position(style.Absolute), style.Left(16), style.Right(16), style.Bottom(28), style.Align(style.Center)).Children(func() {
+			ui.Text(title).Style(style.FontSize(27), style.FontWeight(style.Bold), style.TextColor(colText), style.TextAlign(style.Center), ui.TextShadow(0, 2, 10, style.RGBA(0, 0, 0, 0.55)), style.Width(style.Fill), style.MaxLines(2))
 		})
 	})
 }
@@ -359,10 +359,10 @@ func (d *detailState) detailHeroHeight(viewport float32) float32 {
 // detailPosterWash is the opaque color the poster dissolves into.
 // end is the page gradient at the poster's bottom edge, so the fade
 // does not meet the page on a different color.
-func detailPosterWash(end ui.Color) ui.LinearGradient {
+func detailPosterWash(end style.Color) ui.LinearGradient {
 	return ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
-		{Color: ui.Hex("#0b1530"), At: 0},
-		{Color: ui.Hex("#0b1530"), At: 0.38},
+		{Color: style.Hex("#0b1530"), At: 0},
+		{Color: style.Hex("#0b1530"), At: 0.38},
 		{Color: end, At: 0.72},
 		{Color: end, At: 1},
 	}}
@@ -372,116 +372,114 @@ func detailPosterWash(end ui.Color) ui.LinearGradient {
 // transparent and removes it where that overlay becomes solid.
 func detailPosterMask() ui.LinearGradient {
 	return ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
-		{Color: ui.RGBA(255, 255, 255, 0.82), At: 0},
-		{Color: ui.RGB(255, 255, 255), At: 0.38},
-		{Color: ui.RGBA(255, 255, 255, 0.45), At: 0.72},
-		{Color: ui.Transparent, At: 1},
+		{Color: style.RGBA(255, 255, 255, 0.82), At: 0},
+		{Color: style.RGB(255, 255, 255), At: 0.38},
+		{Color: style.RGBA(255, 255, 255, 0.45), At: 0.72},
+		{Color: style.Transparent, At: 1},
 	}}
 }
 
-func detailSectionRow(c *ui.Context, title string, gap float32, trailing func()) {
-	ui.Row(c).FillWidth().Height(detailHeadH).Margin(gap, 0, 0, 0).Padding(0, 16).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, title).FontSize(16).Bold().TextColor(colText)
-		ui.Box(c).Grow(1).Basis(0)
+func detailSectionRow(title string, gap float32, trailing func()) {
+	ui.Row().Style(style.Width(style.Fill), style.Height(detailHeadH), style.Margin(gap, 0, 0, 0), style.Padding(0, 16), style.Align(style.Center)).Children(func() {
+		ui.Text(title).Style(style.FontSize(16), style.FontWeight(style.Bold), style.TextColor(colText))
+		ui.Box().Style(style.Grow(1), style.Basis(0))
 		if trailing != nil {
 			trailing()
 		}
 	})
 }
 
-func (s *shell) detailBody(c *ui.Context, d *detailState) {
+func (s *shell) detailBody(d *detailState) {
 	ep, hasEp := d.currentEpisode()
-	detailPlaySlot(c, func() {
+	detailPlaySlot(func() {
 		label := playButtonLabel(ep.Name, d.epIdx, d.isResumeEpisode())
 		// The pill carries the height. A Text of that height keeps the
 		// words on the top line and leaves the rest of the button empty.
-		play := ui.Row(c).FillWidth().Height(detailPlayH).AlignItems(ui.Center).
-			Background(colAccent).Radius(999).Role(ui.RoleButton).Disabled(!hasEp || d.loading)
+		play := ui.Row().Style(style.Width(style.Fill), style.Height(detailPlayH), style.Align(style.Center), style.Background(colAccent), style.Radius(999)).Role(ui.RoleButton).Disabled(!hasEp || d.loading)
 		play.Children(func() {
-			ui.Text(c, "▶ "+label).FontSize(16).Bold().TextColor(ui.RGB(255, 255, 255)).
-				TextAlign(ui.Center).Grow(1).Basis(0).MinWidth(0).SingleLine().MaxLines(1)
+			ui.Text("▶ "+label).Style(style.FontSize(16), style.FontWeight(style.Bold), style.TextColor(style.RGB(255, 255, 255)), style.TextAlign(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0), style.SingleLine(true), style.MaxLines(1))
 		})
-		if play.Clicked() {
+		play.OnClick(s.action(func() {
 			d.epTappedAt = time.Time{}
 			s.openPlayerFromDetail(d)
-		}
+		}))
 	})
-	detailSectionRow(c, "简介", detailGap, func() { s.detailFavStar(c, d) })
+	detailSectionRow("简介", detailGap, func() { s.detailFavStar(d) })
 	if d.favErr != "" {
-		ui.Text(c, d.favErr).FontSize(12).TextColor(colAccentLt).Padding(0, 16, 6, 16)
+		ui.Text(d.favErr).Style(style.FontSize(12), style.TextColor(colAccentLt), style.Padding(0, 16, 6, 16))
 	}
 	if syn := d.detail.Content; syn != "" {
-		synEl := ui.Text(c, syn).FontSize(13.5).FixedLineHeight(22).TextColor(ui.RGBA(244, 246, 251, 0.9)).Padding(0, 16)
+		synEl := ui.Text(syn).Style(style.FontSize(13.5), style.FixedLineHeight(22), style.TextColor(style.RGBA(244, 246, 251, 0.9)), style.Padding(0, 16))
 		if !d.synOpen {
-			synEl.Height(detailSynH).MaxLines(2).Clip()
+			synEl.Style(style.Height(detailSynH), style.MaxLines(2), style.Overflow(style.Clip))
 		}
 		toggle := "展开简介"
 		if d.synOpen {
 			toggle = "收起简介"
 		}
-		if ui.Text(c, toggle).FontSize(13).TextColor(colAccentLt).Height(detailMoreH).Padding(6, 16, 0, 16).Role(ui.RoleButton).Clicked() {
+		ui.Text(toggle).Style(style.FontSize(13), style.TextColor(colAccentLt), style.Height(detailMoreH), style.Padding(6, 16, 0, 16)).Role(ui.RoleButton).OnClick(s.action(func() {
 			d.synOpen = !d.synOpen
-		}
+		}))
 	}
 	if d.loading {
-		detailEpisodeSkeleton(c)
+		detailEpisodeSkeleton()
 	} else {
-		s.episodesSection(c, d)
+		s.episodesSection(d)
 	}
-	s.sourcesSection(c, d)
+	s.sourcesSection(d)
 }
 
 // detailLoadingStack mirrors the collapsed page while the title or
 // its sources are still arriving, so the poster and the rows do not
 // jump when the real text shows up.
-func (s *shell) detailLoadingStack(c *ui.Context, d *detailState) {
-	detailPlaySlot(c, func() {
-		ui.Box(c).FillWidth().Height(detailPlayH).Radius(999).Background(colPlaceholder)
+func (s *shell) detailLoadingStack(d *detailState) {
+	detailPlaySlot(func() {
+		ui.Box().Style(style.Width(style.Fill), style.Height(detailPlayH), style.Radius(999), style.Background(colPlaceholder))
 	})
-	detailSectionRow(c, "简介", detailGap, func() {
-		ui.Box(c).Size(20, 20).Radius(10).Background(colPlaceholder)
+	detailSectionRow("简介", detailGap, func() {
+		ui.Box().Style(style.Width(20), style.Height(20), style.Radius(10), style.Background(colPlaceholder))
 	})
-	ui.Column(c).FillWidth().Height(detailSynH).Padding(0, 16).Gap(8).Clip().Children(func() {
-		skelLineFill(c, 12)
-		skelLine(c, 180, 12)
+	ui.Column().Style(style.Width(style.Fill), style.Height(detailSynH), style.Padding(0, 16), style.Gap(8), style.Overflow(style.Clip)).Children(func() {
+		skelLineFill(12)
+		skelLine(180, 12)
 	})
-	ui.Box(c).FillWidth().Height(detailMoreH).Padding(8, 16, 0, 16).Children(func() {
-		ui.Box(c).Width(72).Height(12).Radius(4).Background(colPlaceholder)
+	ui.Box().Style(style.Width(style.Fill), style.Height(detailMoreH), style.Padding(8, 16, 0, 16)).Children(func() {
+		ui.Box().Style(style.Width(72), style.Height(12), style.Radius(4), style.Background(colPlaceholder))
 	})
-	detailEpisodeSkeleton(c)
-	s.sourcesSection(c, d)
+	detailEpisodeSkeleton()
+	s.sourcesSection(d)
 }
 
-func detailEpisodeSkeleton(c *ui.Context) {
-	detailSectionRow(c, "选集", detailGap, func() {
-		ui.Box(c).Width(48).Height(12).Radius(4).Background(colPlaceholder)
+func detailEpisodeSkeleton() {
+	detailSectionRow("选集", detailGap, func() {
+		ui.Box().Style(style.Width(48), style.Height(12), style.Radius(4), style.Background(colPlaceholder))
 	})
-	ui.Row(c).FillWidth().Height(detailChipH).Gap(8).Padding(0, 16).Children(func() {
-		skelChoiceChips(c, 4, 62, detailChipH, 12)
+	ui.Row().Style(style.Width(style.Fill), style.Height(detailChipH), style.Gap(8), style.Padding(0, 16)).Children(func() {
+		skelChoiceChips(4, 62, detailChipH, 12)
 	})
 }
 
-func detailPlaySlot(c *ui.Context, body func()) {
-	ui.Column(c).FillWidth().Padding(detailPlayTop, 16, 0, 16).Children(body)
+func detailPlaySlot(body func()) {
+	ui.Column().Style(style.Width(style.Fill), style.Padding(detailPlayTop, 16, 0, 16)).Children(body)
 }
 
-func (s *shell) detailFavStar(c *ui.Context, d *detailState) {
+func (s *shell) detailFavStar(d *detailState) {
 	colr := colMuted
 	if d.fav {
 		colr = colAccent
 	}
-	btn := ui.Column(c).Size(32, 32).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).
+	btn := ui.Column().Style(style.Width(32), style.Height(32), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center)).
 		Role(ui.RoleButton).Label("追剧").Disabled(!d.favLoaded || d.loading || d.detail.Name == "" || len(d.sources) == 0)
 	btn.Children(func() {
 		if d.fav {
-			iconFill(c, 20, colr, iconStar)
+			iconFill(20, colr, iconStar)
 		} else {
-			iconBox(c, 20, colr, iconStar)
+			iconBox(20, colr, iconStar)
 		}
 	})
-	if btn.Clicked() {
+	btn.OnClick(s.action(func() {
 		s.toggleDetailFavorite(d)
-	}
+	}))
 }
 
 func (s *shell) toggleDetailFavorite(d *detailState) {
@@ -567,19 +565,21 @@ func (s *shell) finishDetailFavorite(key string, write *detailFavoriteWrite, att
 // episodesSection renders 选集. Short labels stay five equal chips.
 // Longer labels widen to their text and scroll sideways; 全部 puts
 // those titles on separate rows.
-func (s *shell) episodesSection(c *ui.Context, d *detailState) {
+func (s *shell) episodesSection(d *detailState) {
+	c := ui.Current()
 	eps := d.currentEpisodes()
-	detailSectionRow(c, "选集", detailGap, func() {
-		if ui.Text(c, toggleLabel(d.epsOpen)).FontSize(12.5).TextColor(colMuted).Clicked() {
+	detailSectionRow("选集", detailGap, func() {
+		ui.Text(toggleLabel(d.epsOpen)).Style(style.FontSize(12.5), style.TextColor(colMuted)).OnClick(s.action(func() {
 			d.epsOpen = !d.epsOpen
 			d.epTappedAt = time.Time{}
-		}
+		}))
 	})
 	if len(eps) == 0 {
-		ui.Text(c, "这个源没有剧集").FontSize(13).TextColor(colMuted).Padding(8, 16)
+		ui.Text("这个源没有剧集").Style(style.FontSize(13), style.TextColor(colMuted), style.Padding(8, 16))
 		return
 	}
-	showEpisodeChoices(c, episodeNames(eps), d.epIdx, d.epsOpen, &d.epScroll, &d.epRevealed, portraitEpisodeRowWidth(c), 16, false, func(i int) {
+	showEpisodeChoices(episodeNames(eps), d.epIdx, d.epsOpen, keepScroll(&d.epScroll), &d.epRevealed, portraitEpisodeRowWidth(), 16, false, func(i int) {
+		defer s.refresh()
 		if d.pickEpisode(i, c.Now()) {
 			s.openPlayerFromDetail(d)
 		}
@@ -605,7 +605,7 @@ func (d *detailState) pickEpisode(index int, now time.Time) bool {
 // sourcesSection renders 可选源: latency on each chip, a horizontal
 // row that expands in place, and a 线路 row only when the chosen
 // source has more than one line.
-func (s *shell) sourcesSection(c *ui.Context, d *detailState) {
+func (s *shell) sourcesSection(d *detailState) {
 	waitingForSources := d.findingSources && len(d.sources) == 0
 	status := ""
 	switch {
@@ -618,78 +618,82 @@ func (s *shell) sourcesSection(c *ui.Context, d *detailState) {
 	case d.findingSources:
 		status = fmt.Sprintf("已找到 %d 个源", len(d.sources))
 	}
-	detailSectionRow(c, "可选源", detailGap, func() {
+	detailSectionRow("可选源", detailGap, func() {
 		if status != "" {
-			ui.Text(c, status).FontSize(12).TextColor(colMuted)
+			ui.Text(status).Style(style.FontSize(12), style.TextColor(colMuted))
 			return
 		}
-		if ui.Text(c, toggleLabel(d.srcOpen)).FontSize(12.5).TextColor(colMuted).Clicked() {
+		ui.Text(toggleLabel(d.srcOpen)).Style(style.FontSize(12.5), style.TextColor(colMuted)).OnClick(s.action(func() {
 			d.srcOpen = !d.srcOpen
-		}
+		}))
 	})
 	if waitingForSources {
-		ui.Row(c).FillWidth().Height(detailChipH).Gap(8).Padding(0, 16).Children(func() {
-			skelChoiceChips(c, 3, 72, detailChipH, 999)
+		ui.Row().Style(style.Width(style.Fill), style.Height(detailChipH), style.Gap(8), style.Padding(0, 16)).Children(func() {
+			skelChoiceChips(3, 72, detailChipH, 999)
 		})
 	} else if len(d.sources) > 0 {
-		expandableChipStrip(c, d.srcOpen, detailChipH, 0, func() {
+		expandableChipStrip(d.srcOpen, detailChipH, 0, func() {
 			for i, src := range d.sources {
 				label := src.label
 				if ms := latencyText(src.latency); ms != "" {
 					label += " " + ms
 				}
-				if chip(c.Key(i), label, i == d.srcIdx).Height(detailChipH).Clicked() && i != d.srcIdx {
-					keep := ""
-					if ep, ok := d.currentEpisode(); ok {
-						keep = ep.Name
+				chip(label, i == d.srcIdx).Style(style.Height(detailChipH)).OnClick(s.action(func() {
+					if i != d.srcIdx {
+						keep := ""
+						if ep, ok := d.currentEpisode(); ok {
+							keep = ep.Name
+						}
+						d.srcIdx = i
+						d.lineOpen = false
+						s.loadDetail(d, keep)
 					}
-					d.srcIdx = i
-					d.lineOpen = false
-					s.loadDetail(d, keep)
-				}
+				}))
 			}
 		})
 	}
 	if (waitingForSources || d.loading || d.err != "") && len(d.detail.Sources) != 1 {
-		detailLineSkeleton(c)
+		detailLineSkeleton()
 		return
 	}
 	if len(d.detail.Sources) <= 1 {
 		return
 	}
-	ui.Row(c).FillWidth().Height(detailLineHeadH).Margin(detailLineGap, 0, 0, 0).Padding(0, 16).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, "线路").FontSize(12).TextColor(colMuted)
-		ui.Box(c).Grow(1).Basis(0)
-		if ui.Text(c, toggleLabel(d.lineOpen)).FontSize(12.5).TextColor(colMuted).Clicked() {
+	ui.Row().Style(style.Width(style.Fill), style.Height(detailLineHeadH), style.Margin(detailLineGap, 0, 0, 0), style.Padding(0, 16), style.Align(style.Center)).Children(func() {
+		ui.Text("线路").Style(style.FontSize(12), style.TextColor(colMuted))
+		ui.Box().Style(style.Grow(1), style.Basis(0))
+		ui.Text(toggleLabel(d.lineOpen)).Style(style.FontSize(12.5), style.TextColor(colMuted)).OnClick(s.action(func() {
 			d.lineOpen = !d.lineOpen
-		}
+		}))
 	})
-	expandableChipStrip(c, d.lineOpen, detailChipH, 0, func() {
+	expandableChipStrip(d.lineOpen, detailChipH, 0, func() {
 		for i, line := range d.detail.Sources {
-			if chip(c.Key(i), line.Name, i == d.lineIdx).Height(detailChipH).Clicked() && i != d.lineIdx {
-				keep := ""
-				if ep, ok := d.currentEpisode(); ok {
-					keep = ep.Name
+			chip(line.Name, i == d.lineIdx).Style(style.Height(detailChipH)).OnClick(s.action(func() {
+				if i != d.lineIdx {
+					keep := ""
+					if ep, ok := d.currentEpisode(); ok {
+						keep = ep.Name
+					}
+					d.lineIdx = i
+					d.epTappedAt = time.Time{}
+					d.epIdx = 0
+					if ei := episodeIndexByName(d.currentEpisodes(), keep); ei >= 0 {
+						d.epIdx = ei
+					}
+					d.epRevealed = -1
 				}
-				d.lineIdx = i
-				d.epTappedAt = time.Time{}
-				d.epIdx = 0
-				if ei := episodeIndexByName(d.currentEpisodes(), keep); ei >= 0 {
-					d.epIdx = ei
-				}
-				d.epRevealed = -1
-			}
+			}))
 		}
 	})
 }
 
-func detailLineSkeleton(c *ui.Context) {
-	ui.Row(c).FillWidth().Height(detailLineHeadH).Margin(detailLineGap, 0, 0, 0).Padding(0, 16).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, "线路").FontSize(12).TextColor(colMuted)
-		ui.Box(c).Grow(1).Basis(0)
-		ui.Box(c).Width(48).Height(12).Radius(4).Background(colPlaceholder)
+func detailLineSkeleton() {
+	ui.Row().Style(style.Width(style.Fill), style.Height(detailLineHeadH), style.Margin(detailLineGap, 0, 0, 0), style.Padding(0, 16), style.Align(style.Center)).Children(func() {
+		ui.Text("线路").Style(style.FontSize(12), style.TextColor(colMuted))
+		ui.Box().Style(style.Grow(1), style.Basis(0))
+		ui.Box().Style(style.Width(48), style.Height(12), style.Radius(4), style.Background(colPlaceholder))
 	})
-	ui.Row(c).FillWidth().Height(detailChipH).Gap(8).Padding(0, 16).Children(func() {
-		skelChoiceChips(c, 3, 64, detailChipH, 999)
+	ui.Row().Style(style.Width(style.Fill), style.Height(detailChipH), style.Gap(8), style.Padding(0, 16)).Children(func() {
+		skelChoiceChips(3, 64, detailChipH, 999)
 	})
 }

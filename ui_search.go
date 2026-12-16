@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/arixbit/xiaomu-mobile/internal/library"
@@ -43,6 +44,7 @@ type searchState struct {
 	resultGroupCount int
 	resultTitles     []titleGroup
 	resultRows       [2][]searchResultRow
+	scroll           [2]*ui.ScrollState
 
 	history       []string
 	historyLoaded bool
@@ -125,6 +127,7 @@ func (s *shell) runSearch() {
 	s.search.resultGroupCount = -1
 	s.search.resultTitles = nil
 	s.search.resultRows = [2][]searchResultRow{}
+	s.search.scroll = [2]*ui.ScrollState{}
 	s.search.total, s.search.searchCfgID = 0, 0
 	s.search.searchErr = ""
 	s.search.submitted = keyword
@@ -176,116 +179,113 @@ func (s *shell) searchTitle(title string) {
 	s.runSearch()
 }
 
-func (s *shell) searchView(c *ui.Context) {
-	ui.Column(c).Fill().Children(func() {
+func (s *shell) searchView() {
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 		// Header: ‹ + capsule search box (prototype s-search).
-		ui.Row(c).FillWidth().Padding(8, 16, 4, 6).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
-			if ui.Text(c, "‹").FontSize(22).TextColor(colText).Padding(6, 8).Shrink(0).Clicked() {
+		ui.Row().Style(style.Width(style.Fill), style.Padding(8, 16, 4, 6), style.Gap(2), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			ui.Text("‹").Style(style.FontSize(22), style.TextColor(colText), style.Padding(6, 8), style.NoShrink(true)).OnClick(s.action(func() {
 				s.closeSearch()
-			}
-			bg, border := floatingChrome(c)
-			box := ui.Row(c).Grow(1).Basis(0).Height(44).AlignItems(ui.Center).Gap(8).
-				Background(bg).Border(1, border).Radius(999).
-				Padding(0, 14)
+			}))
+			bg, border := floatingChrome()
+			box := ui.Row().Style(style.Grow(1), style.Basis(0), style.Height(44), style.Align(style.Center), style.Gap(8), style.Background(bg), style.BorderWidth(1), style.BorderColor(border), style.Radius(999), style.Padding(0, 14))
 			box.Children(func() {
-				iconBox(c, 20, colMuted, iconSearch)
-				in := ui.TextInputBase(c, &s.search.query).Placeholder("搜片名，跨站一起搜").
-					FontSize(15).Keyboard(ui.KeyboardSearch).ReturnKey(ui.ReturnSearch).
-					TextColor(colText).Grow(1).Basis(0).MinWidth(0)
+				iconBox(20, colMuted, iconSearch)
+				query := ui.NewSignal(s.search.query)
+				in := ui.TextInputBase(query).OnChange(func() { s.search.query = query.Peek() }).Placeholder("搜片名，跨站一起搜").
+					Keyboard(ui.KeyboardSearch).ReturnKey(ui.ReturnSearch)
+				in.Style(style.FontSize(15), style.TextColor(colText), style.Grow(1), style.Basis(0), style.MinWidth(0))
 				if s.search.pendingFocus {
-					in.Focus()
+					in.AutoFocus()
 					s.search.pendingFocus = false
 				}
-				if in.Submitted() {
+				in.OnSubmit(s.action(func() {
 					s.runSearch()
-				}
-				if s.search.query != "" {
-					if ui.Text(c, "✕").FontSize(15).TextColor(colMuted).Padding(4, 4).Shrink(0).Clicked() {
+				}))
+				ui.Show(func() bool { return query.Get() != "" }, func() {
+					ui.Text("✕").Style(style.FontSize(15), style.TextColor(colMuted), style.Padding(4, 4), style.NoShrink(true)).OnClick(s.action(func() {
 						s.search.query = ""
 						s.cancelSearch()
 						s.search.groups = nil
 						s.search.searchErr = ""
-					}
-				}
+					}))
+				})
 			})
 		})
 		if s.search.searching {
-			s.searchResults(c)
+			s.searchResults()
 		} else {
-			pageScroll(c).Children(func() {
-				ui.Column(c).FillWidth().Padding(0, 0, 16, 0).Children(func() {
-					s.searchIdle(c)
+			pageScroll().Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Padding(0, 0, 16, 0)).Children(func() {
+					s.searchIdle()
 				})
 			})
 		}
 	})
 }
 
-func (s *shell) searchChipGroup(c *ui.Context, title string, items []string) {
+func (s *shell) searchChipGroup(title string, items []string) {
 	if len(items) == 0 {
 		return
 	}
-	ui.Text(c, title).FontSize(16).Bold().TextColor(colText).
-		TextShadow(0, 1, 4, colTextSh).Padding(16, 16, 4, 16)
-	ui.Row(c).FillWidth().Wrap().Gap(8).Padding(8, 16).Children(func() {
-		for i, term := range items {
-			if chip(c.Key(i), term, false).Clicked() {
+	ui.Text(title).Style(style.FontSize(16), style.FontWeight(style.Bold), style.TextColor(colText), ui.TextShadow(0, 1, 4, colTextSh), style.Padding(16, 16, 4, 16))
+	ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(8), style.Padding(8, 16)).Children(func() {
+		for _, term := range items {
+			chip(term, false).OnClick(s.action(func() {
 				s.search.query = term
 				s.runSearch()
-			}
+			}))
 		}
 	})
 }
 
 // searchIdle: history chips, hot-search chips, continue-watching.
-func (s *shell) searchIdle(c *ui.Context) {
-	s.showResumeNotice(c)
-	s.searchChipGroup(c, "搜索历史", s.search.history)
+func (s *shell) searchIdle() {
+	s.showResumeNotice()
+	s.searchChipGroup("搜索历史", s.search.history)
 	hot := make([]string, 0, min(len(s.home.hot), 8))
 	for i := range min(len(s.home.hot), 8) {
 		hot = append(hot, s.home.hot[i].Title)
 	}
-	s.searchChipGroup(c, "热门搜索", hot)
+	s.searchChipGroup("热门搜索", hot)
 	if showContinueSection(s.home.cw) {
-		sectionTitle(c, "继续观看")
-		ui.ScrollHorizontal(c).FillWidth().Gap(12).Padding(10, 16, 6, 16).Children(func() {
-			for i, card := range s.home.cw {
-				s.cwCardView(c.Key(i), card)
+		sectionTitle("继续观看")
+		ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Width(style.Fill), style.Gap(12), style.Padding(10, 16, 6, 16)).Children(func() {
+			for _, card := range s.home.cw {
+				s.cwCardView(card)
 			}
 		})
 	}
 }
 
-func (s *shell) searchResults(c *ui.Context) {
+func (s *shell) searchResults() {
 	q := &s.search
 	q.prepareResults()
 	mode := q.mode
 	rows := q.resultRows[mode]
 	groups, titles := q.groups, q.resultTitles
-	ui.List(c.Key(mode), nil, len(rows)+2).FillWidth().Grow(1).Basis(0).MinHeight(0).Rows(func(row ui.ListRow) {
-		c, i := row.Context, row.Index
+	indexedList(len(rows)+2, func(i int) {
 		switch {
 		case i == 0:
-			s.searchResultHeader(c, mode)
+			s.searchResultHeader(mode)
 		case i == len(rows)+1:
-			ui.Box(c).Height(16)
+			ui.Box().Style(style.Height(16))
 		default:
 			item := rows[i-1]
 			if mode == searchModeSrc {
-				s.searchGroupedRow(c, groups[item.group], item.item)
+				s.searchGroupedRow(groups[item.group], item.item)
 			} else {
 				tg := titles[item.group]
 				if item.item < 0 {
-					s.searchTitleRow(c, tg)
+					s.searchTitleRow(tg)
 				} else {
-					s.searchSourceRow(c, tg, item.item, tg.Sources[item.item])
+					s.searchSourceRow(tg, item.item, tg.Sources[item.item])
 				}
 			}
 		}
-	})
+	}).TrackScroll(keepScroll(&q.scroll[mode]))
 }
 
-func (s *shell) searchResultHeader(c *ui.Context, mode int) {
+func (s *shell) searchResultHeader(mode int) {
 	// Mode chips + status line (prototype searchMain header).
 	timeouts, failures := 0, 0
 	for _, g := range s.search.groups {
@@ -296,15 +296,15 @@ func (s *shell) searchResultHeader(c *ui.Context, mode int) {
 			timeouts++
 		}
 	}
-	ui.Row(c).FillWidth().Wrap().Padding(4, 16, 0, 16).Gap(8).AlignItems(ui.Center).Children(func() {
-		if chip(c, "按片聚合", s.search.mode == searchModeAgg).Clicked() {
+	ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Padding(4, 16, 0, 16), style.Gap(8), style.Align(style.Center)).Children(func() {
+		chip("按片聚合", s.search.mode == searchModeAgg).OnClick(s.action(func() {
 			s.search.mode = searchModeAgg
-		}
-		if chip(c, "按源分组", s.search.mode == searchModeSrc).Clicked() {
+		}))
+		chip("按源分组", s.search.mode == searchModeSrc).OnClick(s.action(func() {
 			s.search.mode = searchModeSrc
-		}
-		ui.Text(c, searchStatusText(s.search.total, len(s.search.groups), timeouts, s.search.searchDone)).
-			FontSize(11).TextColor(colMuted).TextAlign(ui.End).MaxLines(2).MaxWidthPercent(100).Grow(1).Shrink(0)
+		}))
+		ui.Text(searchStatusText(s.search.total, len(s.search.groups), timeouts, s.search.searchDone)).
+			Style(style.FontSize(11), style.TextColor(colMuted), style.TextAlign(style.End), style.MaxLines(2), style.MaxWidth(style.Percent(100)), style.Grow(1), style.NoShrink(true))
 	})
 	count := len(s.search.resultTitles)
 	if s.search.searchDone {
@@ -324,49 +324,51 @@ func (s *shell) searchResultHeader(c *ui.Context, mode int) {
 			}
 		}
 		if message != "" {
-			ui.Column(c).FillWidth().Padding(10, 16).Gap(6).AlignItems(ui.Start).Children(func() {
-				ui.Text(c, message).FontSize(13).TextColor(colMuted)
-				if failures > 0 && ui.Button(c, "重试搜索").Clicked() {
-					s.search.query = s.search.submitted
-					s.runSearch()
+			ui.Column().Style(style.Width(style.Fill), style.Padding(10, 16), style.Gap(6), style.Align(style.Start)).Children(func() {
+				ui.Text(message).Style(style.FontSize(13), style.TextColor(colMuted))
+				if failures > 0 {
+					ui.Button("重试搜索").OnClick(s.action(func() {
+						s.search.query = s.search.submitted
+						s.runSearch()
+					}))
 				}
 			})
 		}
 	}
 	if mode == searchModeAgg && count > 0 {
-		ui.Row(c).FillWidth().Padding(16, 16, 4, 16).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, fmt.Sprintf("找到 %d 部", count)).FontSize(16).Bold().TextColor(colText).
-				TextShadow(0, 1, 4, colTextSh).Shrink(0)
-			ui.Text(c, "同名已合并 · 点源直接进，里面可换源").FontSize(12).TextColor(colMuted).
-				TextAlign(ui.End).MaxLines(2).Grow(1).Basis(0).MinWidth(0)
+		ui.Row().Style(style.Width(style.Fill), style.Padding(16, 16, 4, 16), style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Textf("找到 %d 部", count).Style(style.FontSize(16), style.FontWeight(style.Bold), style.TextColor(colText), ui.TextShadow(0, 1, 4, colTextSh), style.NoShrink(true))
+			ui.Text("同名已合并 · 点源直接进，里面可换源").Style(style.FontSize(12), style.TextColor(colMuted), style.TextAlign(style.End), style.MaxLines(2), style.Grow(1), style.Basis(0), style.MinWidth(0))
 		})
 	}
 }
 
-func searchPosterInfo(c *ui.Context, pic, title, remarks string) {
-	posterImage(c, pic, 200).Width(54).AspectRatio(3.0 / 4.2).Radius(8).Shrink(0)
-	ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
-		ui.Text(c, title).FontSize(15).TextColor(colText).SingleLine().MaxLines(1)
+func searchPosterInfo(pic, title, remarks string) {
+	posterImage(pic, 200).Style(style.Width(54), style.AspectRatio(3.0/4.2), style.Radius(8), style.NoShrink(true))
+	ui.Column().Style(style.Grow(1), style.Basis(0), style.Gap(2)).Children(func() {
+		ui.Text(title).Style(style.FontSize(15), style.TextColor(colText), style.SingleLine(true), style.MaxLines(1))
 		if remarks != "" {
-			ui.Text(c, remarks).FontSize(12).TextColor(colMuted).SingleLine().MaxLines(1)
+			ui.Text(remarks).Style(style.FontSize(12), style.TextColor(colMuted), style.SingleLine(true), style.MaxLines(1))
 		}
 	})
 }
 
-func (s *shell) searchTitleRow(c *ui.Context, tg titleGroup) {
-	titleRow := ui.Row(c).FillWidth().Padding(12, 16).Gap(12).AlignItems(ui.Center)
+func (s *shell) searchTitleRow(tg titleGroup) {
+	titleRow := ui.Row().Style(style.Width(style.Fill), style.Padding(12, 16), style.Gap(12), style.Align(style.Center))
 	titleRow.Children(func() {
 		remarks := ""
 		if len(tg.Sources) > 0 {
 			remarks = tg.Sources[0].Remarks
 		}
-		searchPosterInfo(c, tg.Pic, tg.Title, remarks)
-		ui.Text(c, fmt.Sprintf("%d 个源 ›", len(tg.Sources))).FontSize(12).TextColor(colMuted).Shrink(0)
+		searchPosterInfo(tg.Pic, tg.Title, remarks)
+		ui.Textf("%d 个源 ›", len(tg.Sources)).Style(style.FontSize(12), style.TextColor(colMuted), style.NoShrink(true))
 	})
-	if titleRow.Clicked() && len(tg.Sources) > 0 {
-		// Title tap opens the fastest source (prototype).
-		s.searchSourceRowOpen(tg, 0)
-	}
+	titleRow.OnClick(s.action(func() {
+		if len(tg.Sources) > 0 {
+			// Title tap opens the fastest source (prototype).
+			s.searchSourceRowOpen(tg, 0)
+		}
+	}))
 }
 
 // searchSourceRowOpen opens the detail on tg.Sources[idx] with the
@@ -384,16 +386,16 @@ func (s *shell) searchSourceRowOpen(tg titleGroup, idx int) {
 
 // searchSourceRow: one source under a title, indented to the poster
 // edge (prototype .srcrow padding-left 88).
-func (s *shell) searchSourceRow(c *ui.Context, tg titleGroup, idx int, src titleSource) {
-	row := ui.Row(c).FillWidth().Padding(9, 16, 9, 88).Gap(10).AlignItems(ui.Center)
+func (s *shell) searchSourceRow(tg titleGroup, idx int, src titleSource) {
+	row := ui.Row().Style(style.Width(style.Fill), style.Padding(9, 16, 9, 88), style.Gap(10), style.Align(style.Center))
 	if idx == len(tg.Sources)-1 {
-		row.BorderWidth(0, 0, 1, 0).BorderColor(colLine)
+		row.Style(style.BorderWidth(0, 0, 1, 0), style.BorderColor(colLine))
 	}
 	row.Children(func() {
-		ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, src.Label).FontSize(13).TextColor(colText).SingleLine().MaxLines(1)
+		ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(func() {
+			ui.Text(src.Label).Style(style.FontSize(13), style.TextColor(colText), style.SingleLine(true), style.MaxLines(1))
 			if src.Remarks != "" {
-				ui.Text(c, src.Remarks).FontSize(11).TextColor(colMuted).SingleLine().MaxLines(1)
+				ui.Text(src.Remarks).Style(style.FontSize(11), style.TextColor(colMuted), style.SingleLine(true), style.MaxLines(1))
 			}
 		})
 		ms := latencyText(src.Latency)
@@ -404,16 +406,16 @@ func (s *shell) searchSourceRow(c *ui.Context, tg titleGroup, idx int, src title
 				col = colOK
 				text += " ·最快"
 			}
-			ui.Text(c, text).FontSize(12).TextColor(col).MinWidth(64).TextAlign(ui.End).Shrink(0)
+			ui.Text(text).Style(style.FontSize(12), style.TextColor(col), style.MinWidth(64), style.TextAlign(style.End), style.NoShrink(true))
 		}
 	})
-	if row.Clicked() {
+	row.OnClick(s.action(func() {
 		s.searchSourceRowOpen(tg, idx)
-	}
+	}))
 }
 
 // searchGroupedRow draws one source heading or one result under it.
-func (s *shell) searchGroupedRow(c *ui.Context, g searchGroup, item int) {
+func (s *shell) searchGroupedRow(g searchGroup, item int) {
 	if item < 0 {
 		status := ""
 		switch {
@@ -425,20 +427,19 @@ func (s *shell) searchGroupedRow(c *ui.Context, g searchGroup, item int) {
 				status += " · " + ms
 			}
 		}
-		ui.Row(c).FillWidth().Padding(14, 16, 4, 16).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, g.Site).FontSize(14).Bold().TextColor(colText).Grow(1).Basis(0).SingleLine().MaxLines(1)
-			ui.Text(c, status).FontSize(12).TextColor(colMuted).MaxWidthPercent(50).Shrink(0).SingleLine().MaxLines(1)
+		ui.Row().Style(style.Width(style.Fill), style.Padding(14, 16, 4, 16), style.Align(style.Center)).Children(func() {
+			ui.Text(g.Site).Style(style.FontSize(14), style.FontWeight(style.Bold), style.TextColor(colText), style.Grow(1), style.Basis(0), style.SingleLine(true), style.MaxLines(1))
+			ui.Text(status).Style(style.FontSize(12), style.TextColor(colMuted), style.MaxWidth(style.Percent(50)), style.NoShrink(true), style.SingleLine(true), style.MaxLines(1))
 		})
 		return
 	}
 	v := g.Videos[item]
-	row := ui.Row(c).Margin(0, 16).Padding(12, 0).Gap(12).AlignItems(ui.Center).
-		BorderWidth(0, 0, 1, 0).BorderColor(colLineSoft)
-	row.Children(func() { searchPosterInfo(c, v.Pic, v.Title, v.Remarks) })
-	if row.Clicked() {
+	row := ui.Row().Style(style.Margin(0, 16), style.Padding(12, 0), style.Gap(12), style.Align(style.Center), style.BorderColor(colLineSoft), style.BorderWidth(0, 0, 1, 0))
+	row.Children(func() { searchPosterInfo(v.Pic, v.Title, v.Remarks) })
+	row.OnClick(s.action(func() {
 		s.openDetail([]detailSource{{
 			configID: s.search.searchCfgID, entry: g.Entry, videoID: v.VideoID,
 			label: g.Site, latency: g.Latency,
 		}}, 0, v.Title)
-	}
+	}))
 }

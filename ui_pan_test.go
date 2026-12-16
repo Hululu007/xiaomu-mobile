@@ -95,11 +95,14 @@ func TestDriveAuthorizationReturnCancelAndFailure(t *testing.T) {
 	s.settings.panOpen, s.settings.sheet = true, setSheetPanLogin
 	var opened string
 	var openErr error
-	tt := ui.NewTester(func(c *ui.Context) {
-		s.finishPanWrite()
-		s.panLoginSheet(c, func(url string) error {
-			opened = url
-			return openErr
+	tt := ui.NewTester(func() {
+		s.changed = ui.NewSignal(struct{}{})
+		ui.Dynamic(func() {
+			s.changed.Get()
+			s.panLoginSheet(func(url string) error {
+				opened = url
+				return openErr
+			})
 		})
 	}, 390, 844)
 	for _, err := range []error{errors.New("no browser"), nil} {

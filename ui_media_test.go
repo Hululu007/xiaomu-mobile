@@ -35,9 +35,9 @@ func TestLoginNoticeWhenPlatformSecretsUnavailable(t *testing.T) {
 			s := newShell(a)
 			s.media = &mediaState{form: &store.MediaServer{}}
 			s.settings.pan = a.Service.PanProviders()
-			for name, view := range map[string]func(*ui.Context){
-				"media login": func(c *ui.Context) { s.mediaLoginSheet(c, s.media) },
-				"drive login": func(c *ui.Context) { s.panLoginSheet(c, func(string) error { return nil }) },
+			for name, view := range map[string]func(){
+				"media login": func() { s.mediaLoginSheet(s.media) },
+				"drive login": func() { s.panLoginSheet(func(string) error { return nil }) },
 			} {
 				tt := ui.NewTester(view, 390, 844)
 				if got := tt.HasText("系统安全存储暂时不可用。本次登录仅在应用运行期间有效，重启后需重新登录。"); got != tc.temporary {
@@ -168,6 +168,7 @@ func TestPrivateLibraryTabOpensCollectionAndPreservesLibraryTab(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.browse = append(m.browse, &mediaPage{item: mediaserver.Item{ID: "movies", Name: "家庭电影库"}, items: []mediaserver.Item{{Name: "示例影片", Playable: true}}})
+	s.refresh()
 	tt.Frame()
 	if !tt.HasText("示例影片") {
 		t.Fatal("private library did not show the current folder")
@@ -199,6 +200,7 @@ func TestFiveTabsFitNarrowPhone(t *testing.T) {
 		t.Fatal("private tab appeared before adding an account")
 	}
 	s.private.servers = []store.MediaServer{{ID: 1}}
+	s.refresh()
 	tt.Frame()
 	var previous ui.Rect
 	for _, label := range labels {
@@ -215,6 +217,7 @@ func TestFiveTabsFitNarrowPhone(t *testing.T) {
 		previous = bounds
 	}
 	s.private.servers = nil
+	s.refresh()
 	tt.Frame()
 	restored, ok := tt.Find("片库")
 	if !ok || tt.HasText("媒体库") || restored != fourTabLibrary {

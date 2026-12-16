@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/plugins/videoplayer"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/arixbit/xiaomu-mobile/internal/danmaku"
@@ -72,8 +73,9 @@ func benchDanmakuPaint(b *testing.B, n int, mode int) {
 	var paintNs int64
 	var paints int
 	var shown int
-	view := func(c *ui.Context) {
-		ui.Box(c).Size(800, 700).Draw(func(paint *ui.Painter, _ ui.Rect) {
+	view := func() {
+		ui.Box().Style(s.Width(800), s.Height(700)).Draw(func(paint *ui.Painter, _ ui.Rect) {
+			paint.RepaintNext()
 			at := time.Duration(tick%30) * 16 * time.Millisecond
 			p.dmMeasureSize = 22
 			p.dmMeasureOp = danmakuOpacityByte(0.85)
@@ -139,8 +141,9 @@ func benchDanmakuStreaming(b *testing.B, mode int) {
 	var tick int
 	var paintNs int64
 	var paints int
-	view := func(c *ui.Context) {
-		ui.Box(c).Size(800, 400).Draw(func(paint *ui.Painter, _ ui.Rect) {
+	view := func() {
+		ui.Box().Style(s.Width(800), s.Height(400)).Draw(func(paint *ui.Painter, _ ui.Rect) {
+			paint.RepaintNext()
 			at := time.Duration(tick%3500) * 16 * time.Millisecond
 			p.dmMeasureSize = 22
 			p.dmMeasureOp = danmakuOpacityByte(0.85)
@@ -193,22 +196,22 @@ func benchPlayer(n int) *playerState {
 }
 
 func benchLegacyDanmaku(paint *ui.Painter, area ui.Rect, sprites []danmaku.Sprite, layouts map[string]*ui.TextLayout, size, opacity float32) {
-	outline := ui.RGBA(0, 0, 0, opacity*0.85)
+	outline := s.RGBA(0, 0, 0, opacity*0.85)
 	paint.Clip(area, 0, func() {
 		for i := range sprites {
 			sp := &sprites[i]
 			layout := layouts[sp.Text]
 			if layout == nil {
-				layout = ui.ShapeText(sp.Text, ui.Font{Size: size}, 0)
+				layout = ui.ShapeText(sp.Text, s.FontSize(size), 0)
 				layouts[sp.Text] = layout
 			}
-			color := ui.RGBA(uint8(sp.Color>>16), uint8(sp.Color>>8), uint8(sp.Color), opacity)
+			color := s.RGBA(uint8(sp.Color>>16), uint8(sp.Color>>8), uint8(sp.Color), opacity)
 			x, y := area.X+sp.X, area.Y+sp.Y
-			paint.TextLayout(layout, x-1, y, outline)
-			paint.TextLayout(layout, x+1, y, outline)
-			paint.TextLayout(layout, x, y-1, outline)
-			paint.TextLayout(layout, x, y+1, outline)
-			paint.TextLayout(layout, x, y, color)
+			paint.Text(layout, x-1, y, outline)
+			paint.Text(layout, x+1, y, outline)
+			paint.Text(layout, x, y-1, outline)
+			paint.Text(layout, x, y+1, outline)
+			paint.Text(layout, x, y, color)
 		}
 	})
 }
@@ -221,22 +224,22 @@ func benchCanvasDanmaku(paint *ui.Painter, area ui.Rect, sprites []danmaku.Sprit
 			sp := &sprites[i]
 			st := stamps[sp.Text]
 			if st == nil {
-				layout := ui.ShapeText(sp.Text, ui.Font{Size: size * scale}, 0)
-				tw, th := layout.Size()
+				layout := ui.ShapeText(sp.Text, s.FontSize(size*scale), 0)
+				tw, th := layout.Width, layout.Height
 				pad := padDIP * scale
 				pw, ph := int(math.Ceil(float64(tw+pad*2))), int(math.Ceil(float64(th+pad*2)))
 				if pw < 1 || ph < 1 || pw > 4096 || ph > 512 {
 					continue
 				}
 				cv := ui.NewCanvas(pw, ph)
-				outline := ui.RGBA(0, 0, 0, opacity*0.85)
-				fill := ui.RGBA(uint8(sp.Color>>16), uint8(sp.Color>>8), uint8(sp.Color), opacity)
+				outline := s.RGBA(0, 0, 0, opacity*0.85)
+				fill := s.RGBA(uint8(sp.Color>>16), uint8(sp.Color>>8), uint8(sp.Color), opacity)
 				cv.Draw(paint, func(cp *ui.Painter) {
-					cp.TextLayout(layout, pad-scale, pad, outline)
-					cp.TextLayout(layout, pad+scale, pad, outline)
-					cp.TextLayout(layout, pad, pad-scale, outline)
-					cp.TextLayout(layout, pad, pad+scale, outline)
-					cp.TextLayout(layout, pad, pad, fill)
+					cp.Text(layout, pad-scale, pad, outline)
+					cp.Text(layout, pad+scale, pad, outline)
+					cp.Text(layout, pad, pad-scale, outline)
+					cp.Text(layout, pad, pad+scale, outline)
+					cp.Text(layout, pad, pad, fill)
 				})
 				st = &benchCanvasStamp{canvas: cv, w: float32(pw) / scale, h: float32(ph) / scale, gen: gen}
 				stamps[sp.Text] = st

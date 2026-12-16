@@ -1,15 +1,12 @@
-// The navigation shell: gradient backdrop, four tabs （主页 / 片库 /
-// 直播 / 设置） over one window, page state kept in the shell struct
-// so switching tabs never rebuilds a page (prototype: 返回回来源屏；
-// the keyed page box also keeps each tab's scroll, as in MyGo's
-// mobile example). The tab bar is the prototype's floating glass
-// capsule (self-drawn; mobile.BottomBar cannot take that shape).
+// Page data and scroll positions live in the shell across navigation.
+// The bottom bar is the prototype's floating glass capsule.
 package main
 
 import (
 	"context"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/arixbit/xiaomu-mobile/internal/app"
@@ -29,10 +26,12 @@ const (
 const tabPageBottomPadding = 96
 
 type shell struct {
-	win      *mygo.Window
-	svc      *app.Service
-	playback *playback.Service
-	tab      int
+	win                                   *mygo.Window
+	svc                                   *app.Service
+	playback                              *playback.Service
+	tab                                   int
+	changed                               *ui.Signal[struct{}]
+	homeScroll, settingsScroll, panScroll *ui.ScrollState
 
 	home        homeState
 	library     libraryState
@@ -64,89 +63,132 @@ func newShell(a *app.App) *shell {
 	return sh
 }
 
-// update runs fn on the UI thread and rebuilds (mygo Window.Update).
-// Safe before the window exists: the state change still applies and
-// the first frame picks it up.
+// The model is shared with service callbacks. Notify the mounted page after
+// a UI action or a posted result. Inputs, posters and playback progress have
+// their own bindings so they don't remount the page on each change.
+func (s *shell) refresh() {
+	if s.changed != nil {
+		s.changed.Notify()
+	}
+}
+
+func (s *shell) action(fn func()) func() {
+	return func() {
+		fn()
+		s.refresh()
+	}
+}
+
 func (s *shell) update(fn func()) {
 	if s.win == nil {
 		fn()
 		return
 	}
-	s.win.Update(fn)
+	s.win.Update(s.action(fn))
 }
 
-func (s *shell) view(c *ui.Context) {
+func keepScroll(state **ui.ScrollState) *ui.ScrollState {
+	if *state == nil {
+		*state = ui.NewScrollState()
+	}
+	return *state
+}
+
+func (s *shell) view() {
+	c := ui.Current()
 	if !s.serversRead && s.svc != nil {
 		s.serversRead = true
 		s.loadMediaServers(&s.private)
 	}
-	// Android's system back arrives as KeyEscape then KeyBack; take it
-	// only when there is somewhere to go back to, so at the root the
-	// system still exits the app.
-	if s.canGoBack() && (c.Shortcut(0, ui.KeyBack) || c.Shortcut(0, ui.KeyEscape)) {
-		s.goBack()
-	}
-	// The window root is padded by the safe area. Pages draw in an
-	// overlay so their surfaces reach the physical edges; controls
-	// stay inside the padding applied below.
-	theme := appTheme(c)
-	c.SetTheme(theme)
-	top, right, bottom, left := c.SafeArea()
-	ui.Overlay(c, func() {
-		page := ui.Column(c.Key("shell")).Absolute().Left(0).Right(0).Top(0).Bottom(0).TextColor(colText)
-		switch {
-		case s.player != nil && s.player.fullscreen:
-			// The picture starts under the status inset. That strip keeps
-			// the page gradient; the stage itself stays black.
-			page.Padding(top, 0, 0, 0).Draw(drawBackdrop)
-		case s.player != nil:
-			// Same top strip. The gesture inset stays clear of the page.
-			page.Padding(top, 0, bottom, 0).Draw(drawBackdrop)
-		default:
-			page.Padding(top, right, bottom, left).Draw(drawBackdrop)
-		}
-		page.Children(func() {
-			// Overlay pages replace the tabs wholesale; the tab
-			// states underneath stay alive for the return.
+	theme := appTheme()
+	ui.Effect(func() { c.SetTheme(theme.WithPreferences(c.Preferences())) })
+	s.changed = ui.NewSignal(struct{}{})
+	// Grids and episode rows measure the usable width when built. A keyboard
+	// changes the bottom inset only, so it needn't rebuild those rows.
+	sideInsets := ui.NewMemo(func() float32 {
+		in := c.SafeArea().Get()
+		return in.Left + in.Right
+	})
+	ui.Overlay(func() {
+		ui.Dynamic(func() {
+			s.changed.Get()
+			c.Size().Get()
+			sideInsets.Get()
+			c.Preferences()
 			if s.player != nil {
-				s.playerView(c)
-				return
-			}
-			if s.scan != nil {
-				s.scanView(c)
-				return
-			}
-			if s.detail != nil {
-				s.detailView(c)
-				return
-			}
-			if s.search.open {
-				s.searchView(c)
-				return
-			}
-			// Keyed by tab: each page keeps its own scroll and
-			// element state across switches.
-			ui.Box(c.Key(s.tab)).FillWidth().Grow(1).Basis(0).MinHeight(0).Clip().Children(func() {
-				switch s.tab {
-				case tabLibrary:
-					s.libraryView(c)
-				case tabPrivate:
-					s.privateLibrary(c, &s.private)
-				case tabLive:
-					s.liveView(c)
-				case tabSettings:
-					s.settingsView(c)
-				default:
-					s.homeView(c)
+				c.WindowHidden().Get()
+				if s.player.fullscreen {
+					c.SafeArea().Get()
 				}
-			})
-			s.tabBar(c)
+			} else if s.detail != nil {
+				c.SafeArea().Get()
+			}
+			if s.canGoBack() {
+				ui.Shortcut(0, ui.KeyBack, s.action(s.goBack))
+				ui.Shortcut(0, ui.KeyEscape, s.action(s.goBack))
+			}
+			s.page()
 		})
 	})
 }
 
-func (s *shell) tabBar(c *ui.Context) {
-	_, right, bottom, left := c.SafeArea()
+// The window root is padded by the safe area. Paint the backdrop edge to
+// edge in an overlay and inset the interactive parts.
+func (s *shell) page() {
+	c := ui.Current()
+	page := ui.Column().Key("shell").Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0), style.Bottom(0), style.TextColor(colText))
+	// The keyboard changes only the padding, keeping the focused input mounted.
+	page.Style(style.Padding(func() style.Edges {
+		in := c.SafeArea().Get()
+		if s.player != nil {
+			if s.player.fullscreen {
+				return style.Pad(in.Top, 0, 0, 0)
+			}
+			return style.Pad(in.Top, 0, in.Bottom, 0)
+		}
+		return style.Pad(in.Top, in.Right, in.Bottom, in.Left)
+	})).Draw(drawBackdrop)
+	page.Children(func() {
+		// Overlay pages replace the tabs wholesale; the tab
+		// states underneath stay alive for the return.
+		if s.player != nil {
+			s.playerView()
+			return
+		}
+		if s.scan != nil {
+			s.scanView()
+			return
+		}
+		if s.detail != nil {
+			s.detailView()
+			return
+		}
+		if s.search.open {
+			s.searchView()
+			return
+		}
+		ui.Box().Key(s.tab).Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.MinHeight(0), style.Overflow(style.Clip)).Children(func() {
+			switch s.tab {
+			case tabLibrary:
+				s.libraryView()
+			case tabPrivate:
+				s.privateLibrary(&s.private)
+			case tabLive:
+				s.liveView()
+			case tabSettings:
+				s.settingsView()
+			default:
+				s.homeView()
+			}
+		})
+		ui.Dynamic(s.tabBar)
+	})
+}
+
+func (s *shell) tabBar() {
+	c := ui.Current()
+	insets := c.SafeArea().Get()
+	right, bottom, left := insets.Right, insets.Bottom, insets.Left
 	if bottom > 120 { // keyboard up
 		return
 	}
@@ -157,37 +199,33 @@ func (s *shell) tabBar(c *ui.Context) {
 	// Absolute edges are the window's, so the bar has to clear the
 	// gesture area itself.
 	hasPrivate := len(s.private.servers) > 0
-	bar := ui.Row(c).Absolute().Left(max(20, left)).Right(max(20, right)).Bottom(10+bottom).
-		Radius(999).
-		Padding(5, 5).Gap(4).Role(ui.RoleTabList)
-	liquidGlassChrome(c, bar).Children(func() {
+	bar := ui.Row().Style(style.Position(style.Absolute), style.Left(max(20, left)), style.Right(max(20, right)), style.Bottom(10+bottom), style.Radius(999), style.Padding(5, 5), style.Gap(4)).Role(ui.RoleTabList)
+	liquidGlassChrome(bar).Children(func() {
 		for i, t := range shellTabs {
 			if i == tabPrivate && !hasPrivate {
 				continue
 			}
 			on := i == s.tab
 			labelCol, iconCol := colMuted, colMuted
-			item := ui.Column(c.Key(i)).Grow(1).Basis(0).AlignItems(ui.Center).
-				Padding(4, 0, 3, 0).Gap(1).Radius(999).
+			item := ui.Column().Key(i).Style(style.Grow(1), style.Basis(0), style.Align(style.Center), style.Padding(4, 0, 3, 0), style.Gap(1), style.Radius(999)).
 				Role(ui.RoleTab).Label(t.label).Checked(on)
 			if hasPrivate {
-				item.MinHeight(44).Justify(ui.Center)
+				item.Style(style.MinHeight(44), style.Justify(style.Center))
 			}
 			if on {
 				labelCol, iconCol = colAccentLt, colAccent
-				item.Background(colAccentSft)
+				item.Style(style.Background(colAccentSft))
 			}
 			item.Children(func() {
-				iconBox(c, 20, iconCol, t.icon)
-				ui.Text(c, t.label).FontSize(10).TextColor(labelCol).
-					TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.35)).NoWrap()
+				iconBox(20, iconCol, t.icon)
+				ui.Text(t.label).Style(style.FontSize(10), style.TextColor(labelCol), ui.TextShadow(0, 1, 2, style.RGBA(0, 0, 0, 0.35)), style.NoWrap(true))
 			})
-			if item.Clicked() {
+			item.OnClick(s.action(func() {
 				if s.tab == tabHome && i != tabHome {
 					s.home.resumeRequest++
 				}
 				s.tab = i
-			}
+			}))
 		}
 	})
 }
