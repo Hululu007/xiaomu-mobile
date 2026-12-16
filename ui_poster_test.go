@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/arixbit/xiaomu-mobile/internal/douban"
 )
 
 type posterRoundTripper func(*http.Request) (*http.Response, error)
@@ -25,7 +27,6 @@ func TestPosterLoadPanicReleasesWaitersAndCapacity(t *testing.T) {
 		release := make(chan struct{})
 		cache := &posterCache{
 			entries: map[string]*posterEntry{},
-			loads:   make(chan struct{}, 2),
 			client: &http.Client{Transport: posterRoundTripper(func(*http.Request) (*http.Response, error) {
 				<-release
 				panic("poster transport failed")
@@ -37,8 +38,8 @@ func TestPosterLoadPanicReleasesWaitersAndCapacity(t *testing.T) {
 		synctest.Wait()
 		close(release)
 		synctest.Wait()
-		if cache.pending != 0 || len(cache.loads) != 0 || len(cache.requests) != 0 {
-			t.Fatalf("after panic: pending=%d, occupied=%d, requests=%d", cache.pending, len(cache.loads), len(cache.requests))
+		if cache.pending != 0 || len(cache.requests) != 0 {
+			t.Fatalf("after panic: pending=%d, requests=%d", cache.pending, len(cache.requests))
 		}
 	})
 }
@@ -57,7 +58,6 @@ func TestPosterImageBoundsLoadsAndRefreshes(t *testing.T) {
 		t.Cleanup(func() { posters = original })
 		posters = &posterCache{
 			entries: map[string]*posterEntry{},
-			loads:   make(chan struct{}, cap(original.loads)),
 			client: &http.Client{Transport: posterRoundTripper(func(r *http.Request) (*http.Response, error) {
 				started <- r.URL.Path
 				<-release
@@ -87,13 +87,17 @@ func TestPosterImageBoundsLoadsAndRefreshes(t *testing.T) {
 			t.Errorf("started %d loads before releasing responses, want 4", inFlight)
 		}
 		synctest.Wait()
-		if len(started) != 5 {
-			t.Errorf("made %d requests, want 5 distinct covers", len(started))
+		if len(started) != 4 {
+			t.Errorf("loads queued before the next frame: %d", len(started))
 		}
 		if !tt.FramePending() {
 			t.Fatal("poster completion did not request a redraw")
 		}
 		tt.Frame()
+		synctest.Wait()
+		if len(started) != 5 {
+			t.Errorf("made %d requests, want 5 distinct covers", len(started))
+		}
 		if after := tt.Image().RGBAAt(3, 3); after == before {
 			t.Errorf("redraw still shows the placeholder at the first cover: %v", after)
 		}
@@ -159,7 +163,6 @@ func TestLargePosterImageShowsThumbnailUntilSeparateDecodeCompletes(t *testing.T
 		release := make(chan struct{})
 		posters = &posterCache{
 			entries: map[string]*posterEntry{cover: {src: thumb}},
-			loads:   make(chan struct{}, 1),
 			client: &http.Client{Transport: posterRoundTripper(func(r *http.Request) (*http.Response, error) {
 				if r.URL.String() != cover {
 					t.Errorf("hero request = %q, want the original cover URL", r.URL)
@@ -284,6 +287,136 @@ func TestPosterConcurrentSizesShareOneDownload(t *testing.T) {
 		close(release)
 		if got := len(calls); got != 1 {
 			t.Errorf("made %d requests for two sizes of one cover", got)
+		}
+	})
+}
+
+func TestVisiblePosterRetriesAfterCooldown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		original := posters
+		t.Cleanup(func() { posters = original })
+		posters = &posterCache{entries: map[string]*posterEntry{}}
+		const key = "https://example.com/retry.jpg"
+		calls := 0
+		visible := true
+		load := func() (ui.ImageSource, error) {
+			calls++
+			if calls <= 2 {
+				return nil, io.ErrUnexpectedEOF
+			}
+			return ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 8, 8))), nil
+		}
+		tt := ui.NewTester(func(c *ui.Context) {
+			if visible {
+				posterImageWith(c, key, key, 8, load).Size(8, 8)
+			}
+		}, 32, 32)
+		synctest.Wait()
+		tt.Frame()
+		synctest.Wait()
+		if calls != 1 {
+			t.Fatalf("requests before cooldown: %d", calls)
+		}
+
+		time.Sleep(posterRetryDelay)
+		tt.Advance(posterRetryDelay)
+		synctest.Wait()
+		tt.Frame()
+		time.Sleep(posterRetryDelay)
+		tt.Advance(posterRetryDelay)
+		tt.Frame()
+		synctest.Wait()
+		if calls != 2 {
+			t.Fatalf("want one automatic retry, got %d requests", calls)
+		}
+
+		visible = false
+		tt.Frame()
+		visible = true
+		tt.Frame()
+		synctest.Wait()
+		if calls != 3 || posters.entries[key].src == nil || posters.recent.Len() != 1 {
+			t.Fatalf("retry on return: calls=%d, entries=%d", calls, posters.recent.Len())
+		}
+	})
+}
+
+func TestHomePosterRequestsThumbnailBeforeDetail(t *testing.T) {
+	const cover = "https://example.com/large.jpg"
+	const small = "https://example.com/small.jpg"
+	var jpegData bytes.Buffer
+	if err := jpeg.Encode(&jpegData, image.NewGray(image.Rect(0, 0, 8, 8)), nil); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		original := posters
+		t.Cleanup(func() { posters = original })
+		requests := make(chan string, 4)
+		posters = &posterCache{
+			entries: map[string]*posterEntry{},
+			client: &http.Client{Transport: posterRoundTripper(func(r *http.Request) (*http.Response, error) {
+				requests <- r.URL.String()
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(jpegData.Bytes()))}, nil
+			})},
+		}
+		card := hotCards([]douban.Subject{{Title: "示例", Cover: cover, Thumb: small}})[0]
+		detail := false
+		tt := ui.NewTester(func(c *ui.Context) {
+			if detail {
+				largePosterImage(c, card.Cover).Size(30, 40)
+				return
+			}
+			posterCell(c, card).Width(30)
+		}, 40, 64)
+		synctest.Wait()
+		if len(requests) != 1 || <-requests != small || posters.entries[cover].src == nil {
+			t.Fatal("home should load only the thumbnail and keep it available for detail")
+		}
+		detail = true
+		tt.Frame()
+		synctest.Wait()
+		if len(requests) != 1 || <-requests != cover || posters.entries["detail:"+cover].src == nil {
+			t.Fatal("detail should load the original cover")
+		}
+	})
+}
+
+func TestVisiblePostersBeforeScrollMargin(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		original := posters
+		t.Cleanup(func() { posters = original })
+		posters = &posterCache{entries: map[string]*posterEntry{}}
+		release := make(chan struct{})
+		load := func() (ui.ImageSource, error) {
+			<-release
+			return nil, nil
+		}
+		ready := false
+		tt := ui.NewTester(func(c *ui.Context) {
+			defer posters.prefetchNearby()
+			ui.Scroll(c).Fill().Children(func() {
+				for i, key := range []string{"above", "a", "b", "c", "d"} {
+					url := ""
+					if ready {
+						url = key
+					}
+					posterImageWith(c.Key(i), url, key, 8, load).Size(8, 8).Shrink(0)
+				}
+			})
+		}, 32, 32)
+		tt.Scroll(10, 12, 0, 8)
+		ready = true
+		tt.Frame()
+		synctest.Wait()
+		if posters.pending != 4 || posters.entries["above"] != nil || posters.entries["d"] == nil {
+			t.Error("prefetch displaced the last visible poster")
+		}
+		close(release)
+		synctest.Wait()
+		tt.Frame()
+		synctest.Wait()
+		if posters.entries["above"] == nil {
+			t.Error("spare capacity should prefetch the nearby poster")
 		}
 	})
 }

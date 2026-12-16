@@ -4,6 +4,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -437,7 +438,13 @@ func (s *shell) hotCardView(c *ui.Context, card hotCard) {
 func posterCell(c *ui.Context, card hotCard) ui.Element {
 	col := ui.Column(c).Gap(4)
 	col.Children(func() {
-		posterImage(c, card.Cover, 300).FillWidth().AspectRatio(3.0 / 4.2).Radius(9)
+		// Keep the cover key so the detail hero can show this bitmap while loading.
+		cachedPosterImage(
+			c,
+			cmp.Or(card.Thumb, card.Cover),
+			card.Cover,
+			300,
+		).FillWidth().AspectRatio(3.0 / 4.2).Radius(9)
 		ui.Text(c, card.Title).FontSize(12).TextColor(colText).SingleLine().MaxLines(1)
 		if card.Meta != "" {
 			ui.Text(c, card.Meta).FontSize(10).TextColor(colMuted).SingleLine().MaxLines(1)

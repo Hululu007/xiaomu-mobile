@@ -52,6 +52,7 @@ type Subject struct {
 	ID       string `json:"id"`
 	Title    string `json:"title"`
 	Cover    string `json:"cover"`
+	Thumb    string `json:"thumbnail,omitempty"`
 	Rating   string `json:"rate"`
 	Episodes string `json:"episodes_info,omitempty"`
 	Rank     int    `json:"rank,omitempty"`
@@ -333,7 +334,10 @@ func parseCollectionItems(kind Kind, start int, items []collectionItem) []Subjec
 		if typ := strings.ToLower(strings.TrimSpace(item.Type)); typ != "" && typ != "movie" && typ != "tv" {
 			continue
 		}
-		var cover string
+		var cover, thumbnail string
+		if kind == Hot && item.Pic != nil {
+			thumbnail = strings.TrimSpace(item.Pic.Normal)
+		}
 		switch {
 		case item.Pic != nil && strings.TrimSpace(item.Pic.Large) != "":
 			cover = item.Pic.Large
@@ -359,12 +363,21 @@ func parseCollectionItems(kind Kind, start int, items []collectionItem) []Subjec
 			ID:       item.ID,
 			Title:    item.Title,
 			Cover:    strings.TrimSpace(cover),
+			Thumb:    thumbnail,
 			Rating:   rating,
 			Episodes: strings.TrimSpace(item.EpisodesInfo),
 			Rank:     rank,
 		})
 	}
 	return cleanSubjects(raw)
+}
+
+func posterURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return ""
+	}
+	return raw
 }
 
 func cleanSubjects(subjects []Subject) []Subject {
@@ -376,9 +389,12 @@ func cleanSubjects(subjects []Subject) []Subject {
 			continue
 		}
 		seen[subject.ID] = true
-		u, err := url.Parse(subject.Cover)
-		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-			subject.Cover = ""
+		subject.Cover = posterURL(subject.Cover)
+		if subject.Thumb != "" {
+			subject.Thumb = posterURL(subject.Thumb)
+			if subject.Cover == "" {
+				subject.Cover = subject.Thumb
+			}
 		}
 		score, err := strconv.ParseFloat(subject.Rating, 64)
 		if err != nil || !(score > 0 && score <= 10) {

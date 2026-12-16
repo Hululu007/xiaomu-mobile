@@ -120,12 +120,13 @@ type hotCard struct {
 	Title string
 	Meta  string // episode count only, "" when none
 	Cover string
+	Thumb string
 }
 
 func hotCards(subjects []douban.Subject) []hotCard {
 	cards := make([]hotCard, 0, len(subjects))
 	for _, s := range subjects {
-		cards = append(cards, hotCard{Title: s.Title, Meta: hotMeta(s), Cover: s.Cover})
+		cards = append(cards, hotCard{Title: s.Title, Meta: hotMeta(s), Cover: s.Cover, Thumb: s.Thumb})
 	}
 	return cards
 }

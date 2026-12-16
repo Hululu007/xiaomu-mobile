@@ -76,6 +76,8 @@ func (s *shell) update(fn func()) {
 }
 
 func (s *shell) view(c *ui.Context) {
+	defer posters.prefetchNearby()
+
 	if !s.serversRead && s.svc != nil {
 		s.serversRead = true
 		s.loadMediaServers(&s.private)

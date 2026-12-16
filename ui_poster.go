@@ -2,11 +2,11 @@
 // cache abandons pictures that are not re-asked for within 2 seconds,
 // which fits continuously-rendered views but not this app's
 // render-on-update shell — slow CDNs lost the race and covers stayed
-// placeholders. This loader fetches once per URL (browser UA +
+// placeholders. This loader shares in-flight downloads (browser UA +
 // same-origin Referer for anti-hotlink CDNs), decodes, keeps the
 // bitmap in memory, saves reusable originals on disk, and asks the
 // shell to redraw when the cover lands.
-// Failures are logged once per URL.
+// A visible failed cover gets one automatic retry after a cooldown.
 package main
 
 import (
@@ -27,20 +27,23 @@ import (
 )
 
 type posterEntry struct {
-	src    ui.ImageSource
-	recent *list.Element
-	bytes  int
+	src     ui.ImageSource
+	recent  *list.Element
+	bytes   int
+	retryAt time.Time
 }
 
 type posterCache struct {
 	mu       sync.Mutex
 	entries  map[string]*posterEntry
 	client   *http.Client
-	loads    chan struct{}
 	recent   list.List
 	bytes    int
 	pending  int
 	requests map[string]*posterRequest
+
+	// UI thread only. Defer nearby covers until all visible ones have been considered.
+	prefetch []func()
 
 	diskDir string
 	diskMu  sync.Mutex
@@ -55,7 +58,6 @@ type posterRequest struct {
 var posters = &posterCache{
 	entries: map[string]*posterEntry{},
 	client:  &http.Client{Timeout: 30 * time.Second},
-	loads:   make(chan struct{}, 4),
 }
 
 const posterUA = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
@@ -64,7 +66,8 @@ const (
 	posterCacheMaxEntries = 192
 	posterCacheMaxBytes   = 32 << 20
 	posterPrefetchMargin  = 120
-	posterMaxPending      = 24
+	posterMaxLoads        = 4
+	posterRetryDelay      = 5 * time.Second
 )
 
 // posterImage renders the cover at rawURL, or a placeholder box while
@@ -97,7 +100,9 @@ func posterImageFit(c *ui.Context, rawURL, key string, maxSide int, fit ui.Fit, 
 	posters.mu.Lock()
 	entry := posters.entries[key]
 	var src ui.ImageSource
+	var retryAt time.Time
 	if entry != nil {
+		retryAt = entry.retryAt
 		src = entry.src
 		if entry.recent != nil {
 			posters.recent.MoveToFront(entry.recent)
@@ -120,30 +125,80 @@ func posterImageFit(c *ui.Context, rawURL, key string, maxSide int, fit ui.Fit, 
 		picture = ui.Box(c).Background(colPlaceholder)
 	}
 	picture.Role(ui.RoleImage)
-	if entry == nil && picture.InViewMargin(posterPrefetchMargin) {
-		posters.start(rawURL, key, maxSide, c.Services(), load)
+	if entry != nil && retryAt.IsZero() {
+		return picture
+	}
+
+	window := c.Services()
+	if !retryAt.IsZero() {
+		// Stop after one retry until this cover leaves and re-enters the view.
+		retried := ui.Local(picture, key, func() bool { return false })
+		if !picture.InView() {
+			*retried = false
+			return picture
+		}
+		if *retried {
+			return picture
+		}
+		if wait := time.Until(retryAt); wait > 0 {
+			c.After(wait)
+			return picture
+		}
+		*retried = posters.start(rawURL, key, maxSide, window, load)
+		return picture
+	}
+
+	if picture.InView() {
+		posters.start(rawURL, key, maxSide, window, load)
+	} else if picture.InViewMargin(posterPrefetchMargin) {
+		posters.prefetch = append(posters.prefetch, func() {
+			posters.start(rawURL, key, maxSide, window, load)
+		})
 	}
 	return picture
 }
 
-func (p *posterCache) start(rawURL, key string, maxSide int, window ui.Services, load func() (ui.ImageSource, error)) {
+// Only use spare slots. A later frame will reconsider the current scroll margin.
+func (p *posterCache) prefetchNearby() {
+	for _, start := range p.prefetch {
+		start()
+	}
+	clear(p.prefetch)
+	p.prefetch = p.prefetch[:0]
+}
+
+func (p *posterCache) start(
+	rawURL, key string,
+	maxSide int,
+	window ui.Services,
+	load func() (ui.ImageSource, error),
+) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.entries[key] == nil && p.pending < posterMaxPending {
-		p.entries[key] = &posterEntry{}
-		p.pending++
-		go logging.Guard("fetchPoster", func() { p.fetch(rawURL, key, maxSide, window, load) })
+	// Completion redraws the view. Admit in display order on that frame
+	// instead of queuing work for covers that may have scrolled away.
+	if p.pending >= posterMaxLoads {
+		return false
 	}
+	entry := p.entries[key]
+	if entry != nil {
+		if entry.retryAt.IsZero() || time.Now().Before(entry.retryAt) {
+			return false
+		}
+		p.recent.Remove(entry.recent)
+	}
+
+	p.entries[key] = &posterEntry{}
+	p.pending++
+	go logging.Guard("fetchPoster", func() { p.fetch(rawURL, key, maxSide, window, load) })
+	return true
 }
 
 func (p *posterCache) fetch(rawURL, key string, maxSide int, window ui.Services, load func() (ui.ImageSource, error)) {
-	// Bound both downloads and decoding so a new grid cannot start them all at once.
-	p.loads <- struct{}{}
 	var src ui.ImageSource
 	var err error
 	defer func() {
-		<-p.loads
-		p.finish(key, src)
+		p.finish(key, src, err != nil)
 		window.Invalidate()
 	}()
 	if load == nil {
@@ -160,12 +215,15 @@ func (p *posterCache) fetch(rawURL, key string, maxSide int, window ui.Services,
 	}
 }
 
-func (p *posterCache) finish(key string, src ui.ImageSource) {
+func (p *posterCache) finish(key string, src ui.ImageSource, failed bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.pending--
 	if e := p.entries[key]; e != nil {
 		e.src = src
+		if failed {
+			e.retryAt = time.Now().Add(posterRetryDelay)
+		}
 		if bmp, ok := src.(*ui.Bitmap); ok {
 			w, h := bmp.Size()
 			e.bytes = w * h * 4
