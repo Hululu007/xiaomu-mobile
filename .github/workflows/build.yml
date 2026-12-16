@@ -1,21 +1,4 @@
-# MyGo 移动出包 workflow（调研产出，2026-12-05）
-#
-# 用法：把本文件存为仓库的 .github/workflows/build.yml。
-# 连接器推不了 workflow 文件（403），需走 GitHub 网页编辑器粘贴，
-# 或在本地 git 里提交。依据与未核实项见同目录 ci-build-notes.md。
-#
-# 触发口径：push 到 main 与手动触发才出包；PR 不跑本文件，
-# 继续只跑现有 ci.yml 的 go-check（出包慢，Gradle 首次下载 + 三 ABI 链接）。
-#
-# 出包门禁：本文件自带一个 go-check job（与 ci.yml 同款三步），
-# 三个出包 job 都 needs 它。CI 检查不过，出包直接跳过、不出包。
-# 注意：这是两个 workflow 各跑各的检查，ci.yml 的结果本身不会
-# 拦住本文件，门禁靠的就是下面这个 job。
-#
-# 产物：dist/android/*.apk + *.aab、dist/ios-simulator/*.app，
-# 以及 mygo build 自己写的 dist/SHA256SUMS（cmd/mygo/build.go:189），
-# 全部作为 run artifact 上传，不发 Release。
-
+# main 推送或手动选分支构建。只上传本次运行的附件，草稿与真机门槛见 docs/release.md。
 name: Build mobile
 
 on:
@@ -53,6 +36,11 @@ jobs:
 
   android:
     name: Android APK
+    env:
+      ARTIFACT_NAME: xiaomu-android-${{ github.sha }}-${{ github.run_attempt }}
+    outputs:
+      artifact-name: ${{ env.ARTIFACT_NAME }}
+      release-version: ${{ steps.verify.outputs.version }}
     needs: go-check
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -110,10 +98,11 @@ jobs:
         run: mygo doctor || true
 
       # 可选：固定签名 keystore（不配则用 debug key 签名，能装但每次 CI
-      # 生成的签名不同，用户无法覆盖升级）。配法见 ci-build-notes.md。
+      # 生成的签名不同，用户无法覆盖升级）。配法见 docs/release.md。
       # 需要仓库 secret ANDROID_KEYSTORE_B64（keystore 文件的 base64），
-      # 以及可选 secret ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_PASSWORD。
+      # 以及 ANDROID_KEYSTORE_PASSWORD，密钥密码不同再配 ANDROID_KEY_PASSWORD。
       - name: Configure release keystore (optional)
+        id: signing
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
         run: |
@@ -122,7 +111,7 @@ jobs:
             jq --arg ks "$RUNNER_TEMP/upload.jks" \
               '.android = (.android // {}) + {keystore: $ks, keyAlias: "upload"}' \
               mygo.json > mygo.json.tmp && mv mygo.json.tmp mygo.json
-            echo "release keystore configured"
+            echo "configured=true" >> "$GITHUB_OUTPUT"
           else
             echo "no keystore secret; APK will be debug-signed"
           fi
@@ -133,12 +122,36 @@ jobs:
           MYGO_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: sh scripts/mygo-android.sh build -platform android
 
+      - name: Verify release APK
+        id: verify
+        if: steps.signing.outputs.configured == 'true'
+        shell: bash
+        run: |
+          version=$(jq -er .version mygo.json)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          grep -Fx "const Version = \"$version\"" internal/app/service_update.go
+          apk="dist/android/xiaomu-$version.apk"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          certs=$("$tools/apksigner" verify --print-certs "$apk")
+          grep -q '^Signer #1 certificate DN:' <<< "$certs"
+          if grep -qi 'Android Debug' <<< "$certs"; then
+            echo "Refusing a debug signing certificate" >&2
+            exit 1
+          fi
+          manifest=$("$tools/aapt" dump badging "$apk")
+          grep -F "package: name='dev.arixbit.xiaomu' " <<< "$manifest" | grep -F "versionName='$version'"
+          if grep -q '^application-debuggable' <<< "$manifest"; then
+            echo "Refusing a debuggable APK" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
       - name: Show artifacts
         run: find dist -type f | sort
 
       - uses: actions/upload-artifact@v4
         with:
-          name: xiaomu-android-${{ github.sha }}
+          name: ${{ env.ARTIFACT_NAME }}
           path: dist/
           if-no-files-found: error
 
@@ -178,22 +191,17 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: xiaomu-ios-simulator-${{ github.sha }}
+          name: xiaomu-ios-simulator-${{ github.sha }}-${{ github.run_attempt }}
           path: dist/
           if-no-files-found: error
 
-  # 真机 IPA：mygo build -platform ios 在构建前就要 provisioning profile
-  # + 钥匙串里的签名证书，没有就直接报错（cmd/mygo/ios.go pickProfile，
-  # buildIOS 开头调用）。这需要付费 Apple Developer 账号，与「不交 99
-  # 美元」的已定口径冲突，所以本 job 默认关闭。
-  # 若将来有账号：设仓库变量 MYGO_IOS_DEVICE_BUILD=true，并配 secrets：
-  #   IOS_CERTIFICATE（.p12 的 base64）、IOS_CERTIFICATE_PASSWORD、
-  #   IOS_PROVISIONING_PROFILE（.mobileprovision 的 base64）
-  # 且 mygo.json 的 ios.team 要填团队 ID（或 profile 能唯一匹配）。
   ios-device:
-    name: iOS device IPA
+    name: Unsigned iOS device IPA
+    env:
+      ARTIFACT_NAME: xiaomu-ios-device-${{ github.sha }}-${{ github.run_attempt }}
+    outputs:
+      artifact-name: ${{ env.ARTIFACT_NAME }}
     needs: go-check
-    if: ${{ vars.MYGO_IOS_DEVICE_BUILD == 'true' }}
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
@@ -205,38 +213,53 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Install mygo CLI
+      - name: Build and inspect unsigned device IPA
         run: |
-          go install github.com/egoist/mygo/cmd/mygo@${{ env.MYGO_VERSION }}
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-
-      # 证书与 profile 导入（形态照 docs/github-actions.md 的 macOS 签名节）
-      - name: Import signing certificate and profile
-        env:
-          IOS_CERTIFICATE: ${{ secrets.IOS_CERTIFICATE }}
-          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
-          IOS_PROVISIONING_PROFILE: ${{ secrets.IOS_PROVISIONING_PROFILE }}
-        run: |
-          keychain="$RUNNER_TEMP/signing.keychain-db"
-          password="$(openssl rand -base64 24)"
-          security create-keychain -p "$password" "$keychain"
-          security set-keychain-settings -lut 21600 "$keychain"
-          security unlock-keychain -p "$password" "$keychain"
-          echo "$IOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
-          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" \
-            -P "$IOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
-          rm "$RUNNER_TEMP/cert.p12"
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain"
-          security list-keychains -d user -s "$keychain" login.keychain
-          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
-          echo "$IOS_PROVISIONING_PROFILE" | base64 --decode \
-            > "$HOME/Library/MobileDevice/Provisioning Profiles/ci.mobileprovision"
-
-      - name: Build iOS device
-        run: mygo build -platform ios
+          GOBIN="$RUNNER_TEMP" go install github.com/egoist/mygo/cmd/mygo@"$MYGO_VERSION"
+          PATH="$RUNNER_TEMP:$PATH" sh scripts/mygo-ios.sh
 
       - uses: actions/upload-artifact@v4
         with:
-          name: xiaomu-ios-device-${{ github.sha }}
-          path: dist/
+          name: ${{ env.ARTIFACT_NAME }}
+          path: dist/ios-arm64/
+          if-no-files-found: error
+
+  release-assets:
+    needs: [android, ios-device]
+    if: needs.android.outputs.release-version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # 部分重跑时，上游成功任务的附件可能来自更早的尝试。空名字会下载全部附件。
+      - name: Check upstream artifact names
+        env:
+          APK_ARTIFACT: ${{ needs.android.outputs.artifact-name }}
+          IPA_ARTIFACT: ${{ needs.ios-device.outputs.artifact-name }}
+        run: |
+          if [[ ! "$APK_ARTIFACT" =~ ^xiaomu-android-${GITHUB_SHA}-[1-9][0-9]*$ ||
+                ! "$IPA_ARTIFACT" =~ ^xiaomu-ios-device-${GITHUB_SHA}-[1-9][0-9]*$ ]]; then
+            echo "Missing or invalid upstream artifact name. Re-run all jobs." >&2
+            exit 1
+          fi
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.android.outputs.artifact-name }}
+          path: android-build
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.ios-device.outputs.artifact-name }}
+          path: ios-build
+      - name: Prepare matching release files
+        env:
+          VERSION: ${{ needs.android.outputs.release-version }}
+        run: |
+          mkdir release
+          cp "android-build/android/xiaomu-$VERSION.apk" "ios-build/xiaomu-$VERSION.ipa" release/
+          cd release
+          sha256sum "xiaomu-$VERSION.apk" "xiaomu-$VERSION.ipa" > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xiaomu-release-${{ github.sha }}-${{ github.run_attempt }}
+          path: release/
           if-no-files-found: error

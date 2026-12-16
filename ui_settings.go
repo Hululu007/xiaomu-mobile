@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -998,6 +999,8 @@ func (s *shell) updateSheet() {
 		hint := "下载后按系统提示安装。"
 		if inApp {
 			hint = "下载完成后会打开系统安装，确认后覆盖当前版本。第一次需要允许小幕安装应用。"
+		} else if runtime.GOOS == "ios" {
+			hint = "请在发布页的附件中查找 .ipa 文件，下载后需重新自签才能安装。"
 		}
 		ui.Text(hint).Style(style.FontSize(12), style.TextColor(colMuted), style.LineHeight(1.5))
 	})
@@ -1017,6 +1020,9 @@ func (s *shell) updateActionLabel(info *app.UpdateInfo) string {
 	if canInstallInApp() && info != nil && app.DirectAPK(info.DownloadURL) {
 		return "下载并安装"
 	}
+	if runtime.GOOS == "ios" {
+		return "查看发布页"
+	}
 	return "去下载"
 }
 
@@ -1030,16 +1036,21 @@ func (s *shell) dismissUpdateSheet() {
 	s.settings.sheet = setSheetNone
 }
 
-// startUpdateDownload installs a GitHub APK from inside the Android
-// app. Anywhere else, and for a link that is not the APK itself, it
-// opens the release in the browser as before.
+// DownloadURL can point to an APK even when the release also has an IPA.
+func externalUpdateURL(info *app.UpdateInfo, goos string) string {
+	if goos == "ios" {
+		return info.ReleaseURL
+	}
+	return info.DownloadURL
+}
+
 func (s *shell) startUpdateDownload(info *app.UpdateInfo, inApp bool) {
 	if info == nil || s.settings.updateCtx != nil {
 		return
 	}
 	if !inApp {
 		s.dismissUpdateSheet()
-		if err := mygo.Shell.OpenExternal(info.DownloadURL); err != nil {
+		if err := mygo.Shell.OpenExternal(externalUpdateURL(info, runtime.GOOS)); err != nil {
 			s.settings.notice = "没打开下载链接，稍后再试"
 		}
 		return

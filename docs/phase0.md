@@ -9,7 +9,7 @@
 
 | # | 验证项 | 状态 | 结果 / 备注 |
 |---|---|---|---|
-| 1 | iOS 免费账号出包冒烟：Mac 上 `mygo build -platform ios` 出包 → 未签名 IPA → SideStore 重签名装机播 HLS + 本地通知；顺带验 background 插件、camera 权限弹窗 | 待设备 | 需要 Mac Studio + YiYi 的 iPhone。`mygo build -platform ios` 产 `dist/ios-arm64/<slug>-<version>.ipa`（签名），无付费账号能否出可自签包未验证 |
+| 1 | iOS 免费账号出包冒烟：未签名 IPA → 免费账号重签、装机播 HLS、续签；另验本地通知、background 插件和 camera 权限弹窗 | 出包已验，待设备 | 2026-12-16 在 Mac 上用 `sh scripts/mygo-ios.sh` 生成真机包，见[实包记录](#ios-真机包复核)。自签、安装及运行未验证 |
 | 2 | 安卓真机冒烟：`mygo dev -platform android` 跑通 videoplayer 播 HLS（经本地代理带 Referer）、弹幕叠加帧率、长列表滑动、横竖屏、后台恢复 | 待设备 | YiYi 暂无安卓真机（D4 待定）。本机 `mygo doctor` 报无 Android SDK |
 | 3 | 格式矩阵：安卓真机 + iPhone 各一台测 HLS、MP4 H.264/HEVC、MKV 失败形态、多音轨默认轨、字幕自研渲染、倍速、seek、后台音频/锁屏控制 | 待设备 | 同上 |
 | 4 | 本地代理在手机上跑通：proxy 包复用、iOS ATS 本地豁免、安卓明文白名单（127.0.0.1） | 待设备 | proxy 包在 android/ios GOOS 下编译已过（见第 5 项），运行时待真机 |
@@ -21,10 +21,17 @@
 | 10 | 统一源接口冻结（设计交付物） | **已冻结** | 2026-12-04：[docs/source-interface.md](source-interface.md) 已写（以现有 `source.Session` + `catalog` 类型为基线，八种源逐项映射，错误分类/超时取消/能力标记齐）。4 个开放点已按倾向定版（YiYi 2026-12-04），YiYi 2026-12-04 合并 PR #2，冻结生效 |
 | 11 | 数据模型 schema v1 冻结（设计交付物） | **已冻结** | 2026-12-04：D11 已定多配置可切换（YiYi 拍板）；[docs/schema-v1.md](schema-v1.md) 已写（configs/sites/history/favorites/settings 等表、迁移规则、备份格式 v1、凭证只进 Secrets）。5 个开放点已按倾向定版（YiYi 2026-12-04），YiYi 2026-12-04 合并 PR #2，冻结生效 |
 | 12 | 日志门面与脱敏规则定版 | **已定版待审** | 2026-12-04：[docs/logging.md](logging.md) 已写（slog 门面、按天轮转与保留上限、崩溃落盘、脱敏清单、与 httpx/源接口错误分类衔接）。3 个开放点（保留天数/单文件上限、崩溃堆栈全量、`log.level` 默认）待 YiYi 审 |
-| 13 | CI 构建摸通：GitHub Actions 出 iOS 包与安卓包 + SHA256 | 待定 | CI 占位已写（.github/workflows/ci.yml）；真出包等第 1、2 项设备链路通了再开 |
+| 13 | GitHub Actions 出 iOS 包与安卓包 + SHA256 | 待 CI | 已有 Android 和 iOS 模拟器构建记录。新增未签名真机 IPA、固定签名 APK 与 IPA 的同次附件组合及合并校验，尚未运行远程流程。见[维护者发版步骤](release.md) |
 | 14 | MyGo 版本确认：v0.11.1 是否含移动端、框架最低系统版本下限（供 D2） | **本机已验** | 2026-12-04：v0.11.1 module cache 含移动端代码（backend_mobile.go、internal/mobile/{android,ios}、cmd/mygo 的 ios.go/android.go/doctor_mobile.go、docs/mobile、examples/mobile），CLI `mygo 0.11.1` 可装可跑。最低系统版本下限文档未逐条核对，待 D2 定时确认 |
 
 ## 本机环境记录（2026-12-04，Linux VM）
 
 - `mygo doctor`：go 1.27.4 ✓、bun ✓、gtk ✓；webkit ✗（桌面 Linux 用，与移动无关）；android 无 SDK（需 Android Studio 或 ANDROID_HOME）；无 Xcode（Linux 本机不可能，iOS 构建走 Mac）。
 - 移动构建命令形态：`mygo build -platform ios` → `dist/ios-arm64/<slug>-<version>.ipa`；`-platform android` → `dist/android/<slug>-<version>.apk` + `.aab`；`mygo dev -platform ios|android` 真机/模拟器调试，`mygo devices` 列设备。
+
+## iOS 真机包复核
+
+2026-12-16，macOS arm64、Xcode 27.2、Go 1.27.4、MyGo v1.0.0-beta.13。原配置默认走 `app-store`，该版 `cmd/mygo/ios.go` 中 `buildIOS` 在编译前调用 `signingProfile`，经 `pickProfile` 匹配签名身份和描述文件。设置 `ios.distribution = "unsigned"` 后提前返回空 profile，跳过签名并由 `packIPA` 打包。实测日志为 `Not signing: ios.distribution is unsigned`。
+
+- 首包解压后，`otool -L` 显示 Mobilempv 依赖 `@rpath/Libmpv.framework/Libmpv`，但主程序和 Mobilempv 的 `otool -l` 中 `LC_RPATH` 仅有 `/usr/lib/swift`。加入真机 xcconfig 后复查，Mobilempv 新增 `@executable_path/Frameworks`，与包内 Libmpv 位置一致。这是静态依赖检查，未在设备上复现加载行为。
+- 基于 `fa5f6bd` 加本地改动重打 `xiaomu-0.1.5.ipa`，SHA256 为 `5fa87fdd4a79de164443ed44c06f3e7a3b2739e35ddb4acd0c3e8dca3026ed07`，仅用于本次本机验证。主包 `Payload/Xiaomu.app`，标识 `dev.arixbit.xiaomu`，最低 iOS 17.0。主程序、Mobilempv 和 Libmpv 均为 iOS arm64，两个框架的 `minos` 分别为 17.0（Mobilempv）和 16.0（Libmpv）。`codesign -dv` 均报未签名，未见描述文件、签名目录或 entitlement 文件。

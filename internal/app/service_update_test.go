@@ -46,7 +46,21 @@ func updateTestService(t *testing.T, server *httptest.Server) *Service {
 }
 
 func TestCheckUpdateHasUpdate(t *testing.T) {
+	t.Run("APK only", func(t *testing.T) { checkUpdateHasUpdate(t, false) })
+	t.Run("APK and IPA", func(t *testing.T) { checkUpdateHasUpdate(t, true) })
+}
+
+func checkUpdateHasUpdate(t *testing.T, withIPA bool) {
+	t.Helper()
 	latest := bumpVersion(Version)
+	assets := []map[string]any{
+		{"name": "xiaomu-" + latest + ".ipa", "browser_download_url": "https://example.com/dl/xiaomu-" + latest + ".ipa"},
+		{"name": "xiaomu-" + latest + ".apk", "browser_download_url": "https://example.com/dl/xiaomu-" + latest + ".apk"},
+		{"name": "SHA256SUMS", "browser_download_url": "https://example.com/dl/SHA256SUMS"},
+	}
+	if !withIPA {
+		assets = assets[1:]
+	}
 	var headers http.Header
 	server := releaseServer(t, http.StatusOK, []map[string]any{{"tag_name": "v" + Version}, {
 		"tag_name": "v" + bumpVersion(latest), "draft": true,
@@ -56,10 +70,7 @@ func TestCheckUpdateHasUpdate(t *testing.T) {
 		"name":       "小幕 v" + latest,
 		"body":       "修了几个问题。",
 		"html_url":   "https://example.com/releases/v" + latest,
-		"assets": []map[string]any{
-			{"name": "xiaomu-" + latest + ".apk", "browser_download_url": "https://example.com/dl/xiaomu-" + latest + ".apk"},
-			{"name": "SHA256SUMS", "browser_download_url": "https://example.com/dl/SHA256SUMS"},
-		},
+		"assets":     assets,
 	}}, &headers)
 	s := updateTestService(t, server)
 

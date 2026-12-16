@@ -13,7 +13,7 @@
 <p align="center">
   <a href="https://github.com/arixbit/xiaomu-mobile/releases"><img src="https://img.shields.io/github/v/release/arixbit/xiaomu-mobile?include_prereleases" alt="最新测试版"></a>
   <img src="https://img.shields.io/badge/Android-8.0%2B%20ARM64-3DDC84?logo=android&amp;logoColor=white" alt="Android 8.0+ ARM64">
-  <a href="docs/ios-sideload.md"><img src="https://img.shields.io/badge/iOS-self--signing%20pending-555555?logo=apple" alt="iOS 自签包待发布"></a>
+  <a href="docs/ios-sideload.md"><img src="https://img.shields.io/badge/iOS-self--signing-555555?logo=apple" alt="iOS 自签指南"></a>
   <a href="https://github.com/arixbit/xiaomu-mobile/actions/workflows/ci.yml"><img src="https://github.com/arixbit/xiaomu-mobile/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI 状态"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/arixbit/xiaomu-mobile" alt="开源协议"></a>
 </p>
@@ -50,7 +50,9 @@
 
 ### iPhone 与 iPad
 
-CI 已能构建 iOS 模拟器版本。真机 IPA 将在免费账号自签、安装、续签和播放验证通过后发布。项目不走 App Store，届时提供未签名 IPA，由用户用自己的免费 Apple Account 签名安装。见 [iOS 自签说明](docs/ios-sideload.md)。
+打开 [GitHub Releases](https://github.com/arixbit/xiaomu-mobile/releases)，展开所选版本的 **Assets（附件）**，找 `xiaomu-<版本>.ipa`。如果附件加载完整后没有这个文件，该版本就没有公开的 iPhone / iPad 安装包。普通用户无需编译。
+
+小幕不走 App Store。下载未签名 IPA 后，建议用 Mac 或 Windows 电脑上的 Sideloadly 和自己的免费 Apple 账号签名安装。签名有效期为 7 天，请在到期前续签。详见 [首次安装、更新和免电脑方案的限制](docs/ios-sideload.md)。小幕真机安装、播放与续签待验证。
 
 ## 界面预览
 
@@ -112,14 +114,16 @@ mygo doctor
 sh scripts/mygo-android.sh dev -platform android
 sh scripts/mygo-android.sh build -platform android
 mygo build -platform ios/simulator
+sh scripts/mygo-ios.sh
 go test ./...
 go vet ./...
 ```
 
-Android 构建需要 SDK、NDK 和 JDK。仓库脚本会应用针对当前 MyGo 版本的 Android 补丁。iOS 模拟器构建需要 macOS 与 Xcode。
+Android 构建需要 SDK、NDK 和 JDK。仓库脚本会应用针对当前 MyGo 版本的 Android 补丁。iOS 构建需要 macOS 与 Xcode。`ios/simulator` 仅用于模拟器。构建真机 IPA 请用仓库脚本 `sh scripts/mygo-ios.sh`，它会加载 `scripts/ios-device.xcconfig`，确保播放器能从应用的 `Frameworks` 目录查找 Libmpv 依赖。`mygo.json` 已设置 `ios.distribution = "unsigned"`。
 
 - [开发与提交约定](AGENTS.md)
 - [移动端验证记录](docs/phase0.md)
+- [维护者发包指南](docs/release.md)
 - [片源接口](docs/source-interface.md)与[本机数据结构](docs/schema-v1.md)
 - [CI 与移动端构建记录](https://github.com/arixbit/xiaomu-mobile/actions)
 
