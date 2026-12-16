@@ -527,7 +527,7 @@ func TestDoubanPosterHTMLFallback(t *testing.T) {
 				t.Fatalf("requests=%d, decoded=%t, err=%v", calls, src != nil, err)
 			}
 
-			saved := readPosterFile(cache.posterDiskPath(tc.url))
+			saved := readPosterFile(cache.posterDiskPath(tc.url), posterBodyLimit)
 			if !tc.wantOK {
 				if saved != nil {
 					t.Fatal("failed response was cached")
@@ -540,6 +540,217 @@ func TestDoubanPosterHTMLFallback(t *testing.T) {
 			if _, err := cache.download(tc.url, 300); err != nil {
 				t.Fatal(err)
 			}
+		})
+	}
+}
+
+func TestPosterThumbnailFallsBackToOriginal(t *testing.T) {
+	const cover = "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p123.jpg"
+	var original bytes.Buffer
+	if err := jpeg.Encode(&original, image.NewGray(image.Rect(0, 0, 640, 960)), nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, thumb string
+		cached      bool
+	}{
+		{"old chart with cached original", "", true},
+		{"explicit thumbnail without cache", "https://example.com/missing.jpg", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			synctest.Test(t, func(t *testing.T) {
+				previous := posters
+				t.Cleanup(func() { posters = previous })
+				card := hotCards([]douban.Subject{{Cover: cover, Thumb: tc.thumb}})[0]
+				var thumbnails, originals int
+				posters = &posterCache{entries: map[string]*posterEntry{}, diskDir: dir, client: &http.Client{Transport: posterRoundTripper(func(r *http.Request) (*http.Response, error) {
+					switch r.URL.String() {
+					case card.Thumb:
+						thumbnails++
+						return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+					case cover:
+						originals++
+						return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(original.Bytes()))}, nil
+					default:
+						t.Errorf("unexpected poster request")
+						return nil, io.ErrUnexpectedEOF
+					}
+				})}}
+				if tc.cached {
+					posters.savePosterFile(posters.posterDiskPath(cover), original.Bytes(), time.Now().Add(time.Hour))
+				}
+				detail := ui.NewSignal(false)
+				tt := ui.NewTester(func() {
+					ui.Dynamic(func() {
+						if detail.Get() {
+							largePosterImage(cover).Style(s.Width(30), s.Height(40))
+							return
+						}
+						for range 2 {
+							posterCell(card).Style(s.Position(s.Absolute), s.Width(30))
+						}
+					})
+				}, 40, 64)
+				before := tt.Image().RGBAAt(15, 15)
+				for range 3 {
+					synctest.Wait()
+					tt.Frame()
+				}
+				synctest.Wait()
+				e := posters.entries[cover]
+				if e == nil || e.src == nil || tt.Image().RGBAAt(15, 15) == before {
+					t.Fatalf("thumbnail 404 left a placeholder: thumbnail requests=%d original requests=%d", thumbnails, originals)
+				}
+				if _, h := e.src.(*ui.Bitmap).Size(); h != 300 {
+					t.Fatalf("grid height %d", h)
+				}
+				time.Sleep(posterRetryDelay)
+				tt.Advance(posterRetryDelay)
+				detail.Set(true)
+				tt.Frame()
+				synctest.Wait()
+				if _, h := posters.entries["detail:"+cover].src.(*ui.Bitmap).Size(); h != 960 {
+					t.Fatalf("detail height %d", h)
+				}
+				if thumbnails != 1 || (tc.cached && originals != 0) || (!tc.cached && originals != 1) {
+					t.Fatalf("thumbnail requests=%d original requests=%d", thumbnails, originals)
+				}
+			})
+		})
+	}
+}
+
+// A grid of oversized responses must not turn into twelve simultaneous originals.
+func TestPosterOversizedThumbnailsShareOriginalBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		previous := posters
+		t.Cleanup(func() { posters = previous })
+		const size = 1 << 20
+		data := make([]byte, size)
+		readers := make(chan *bytes.Reader, 12)
+		release := make(chan struct{})
+		posters = &posterCache{entries: map[string]*posterEntry{}, client: &http.Client{Transport: posterRoundTripper(func(r *http.Request) (*http.Response, error) {
+			if strings.HasPrefix(r.URL.Path, "/thumb/") {
+				body := bytes.NewReader(data)
+				readers <- body
+				length := int64(-1)
+				if r.URL.Path == "/thumb/0" {
+					length = size
+				}
+				return &http.Response{StatusCode: http.StatusOK, ContentLength: length, Body: io.NopCloser(body)}, nil
+			}
+			<-release
+			return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+		})}}
+		tt := ui.NewTester(func() {
+			for i := range 12 {
+				thumbnailPosterImage("https://example.com/full/"+itoa(i), "https://example.com/thumb/"+itoa(i), 300).Style(s.Position(s.Absolute), s.Width(10), s.Height(10))
+			}
+		}, 32, 32)
+		synctest.Wait()
+		tt.Frame()
+		synctest.Wait()
+		if posters.pending != 4 || posters.thumbPending != 0 || len(readers) != 12 {
+			t.Errorf("originals=%d thumbnails=%d responses=%d", posters.pending, posters.thumbPending, len(readers))
+		}
+		total := 0
+		for len(readers) > 0 {
+			n := size - (<-readers).Len()
+			if n > thumbnailBodyLimit+1 {
+				t.Errorf("read %d bytes", n)
+			}
+			total += n
+		}
+		if total != 11*(thumbnailBodyLimit+1) {
+			t.Errorf("oversized responses read %d bytes", total)
+		}
+		t.Logf("12 oversized thumbnails: %d bytes read, %d original slots in use", total, posters.pending)
+		close(release)
+		for range 5 {
+			synctest.Wait()
+			tt.Frame()
+		}
+		synctest.Wait()
+		if posters.pending != 0 || posters.thumbPending != 0 || len(posters.requests) != 0 || posters.recent.Len() != 12 {
+			t.Fatal("fallback requests did not drain")
+		}
+	})
+}
+
+func TestPosterRetryStopsOutsideViewport(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		previous := posters
+		t.Cleanup(func() { posters = previous })
+		posters = &posterCache{entries: map[string]*posterEntry{}}
+		calls := 0
+		tt := ui.NewTester(func() {
+			ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				posterImageWith("poster", "poster", 8, func() (ui.ImageSource, error) { calls++; return nil, io.ErrUnexpectedEOF }).Style(s.Width(8), s.Height(8), s.NoShrink(true))
+				ui.Box().Style(s.Height(400), s.NoShrink(true))
+			})
+		}, 32, 32)
+		synctest.Wait()
+		tt.Frame()
+		tt.Scroll(ui.Point{X: 10, Y: 12}, 0, 200)
+		time.Sleep(posterRetryDelay)
+		tt.Advance(posterRetryDelay)
+		synctest.Wait()
+		if calls != 1 {
+			t.Fatalf("retry after scrolling away: %d loads", calls)
+		}
+		tt.Scroll(ui.Point{X: 10, Y: 12}, 0, -400)
+		synctest.Wait()
+		if calls != 2 {
+			t.Fatalf("after scrolling back: %d loads", calls)
+		}
+	})
+}
+
+func TestPosterSharedDownloadRespectsEachBodyLimit(t *testing.T) {
+	const url = "https://example.com/shared.jpg"
+	var data bytes.Buffer
+	if err := jpeg.Encode(&data, image.NewGray(image.Rect(0, 0, 20, 30)), nil); err != nil {
+		t.Fatal(err)
+	}
+	// A decodable JPEG larger than the thumbnail budget.
+	data.Write(make([]byte, thumbnailBodyLimit))
+	for _, thumbFirst := range []bool{false, true} {
+		name := "original first"
+		if thumbFirst {
+			name = "thumbnail first"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				calls := 0
+				release := make(chan struct{})
+				cache := &posterCache{client: &http.Client{Transport: posterRoundTripper(func(*http.Request) (*http.Response, error) {
+					calls++
+					<-release
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(data.Bytes()))}, nil
+				})}}
+				for _, thumbnail := range []bool{thumbFirst, !thumbFirst} {
+					go func() {
+						if thumbnail {
+							if src, err := cache.downloadLimited(url, 10, thumbnailBodyLimit); err != errPosterTooLarge || src != nil {
+								t.Errorf("oversized shared thumbnail: decoded=%t err=%v", src != nil, err)
+							}
+						} else if src, err := cache.download(url, 1080); err != nil || src == nil {
+							t.Errorf("original: decoded=%t err=%v", src != nil, err)
+						}
+					}()
+					synctest.Wait()
+				}
+				close(release)
+				synctest.Wait()
+				want := 1
+				if thumbFirst {
+					want = 2
+				}
+				if calls != want {
+					t.Fatalf("requests=%d, want %d", calls, want)
+				}
+			})
 		})
 	}
 }

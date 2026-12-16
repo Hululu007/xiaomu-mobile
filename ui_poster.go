@@ -35,10 +35,11 @@ type posterSource struct {
 }
 
 type posterEntry struct {
-	src     ui.ImageSource
-	recent  *list.Element
-	bytes   int
-	retryAt time.Time
+	src      ui.ImageSource
+	recent   *list.Element
+	bytes    int
+	retryAt  time.Time
+	original bool // thumbnail failed; admit the original on the next visible pass
 }
 
 type posterCache struct {
@@ -58,9 +59,10 @@ type posterCache struct {
 }
 
 type posterRequest struct {
-	done chan struct{}
-	data []byte
-	err  error
+	limit int
+	done  chan struct{}
+	data  []byte
+	err   error
 }
 
 var posters = &posterCache{
@@ -106,6 +108,9 @@ func posterImageFit(rawURL, key string, maxSide int, fit ui.Fit, fallback ui.Ima
 
 // Share the cover key with detail's initial bitmap, never its full-size decode.
 func thumbnailPosterImage(cover, thumb string, maxSide int) *ui.ImageElement {
+	if cover == "" {
+		return posterImage(thumb, maxSide)
+	}
 	if thumb == "" || thumb == cover {
 		return posterImage(cover, maxSide)
 	}
@@ -142,7 +147,10 @@ func renderPoster(source posterSource, fit ui.Fit, fallback ui.ImageSource, load
 		visible, nearby bool
 		version         int
 	}
-	seen := false
+	release := func() {
+		src.Set(fallback)
+		done = false
+	}
 	var failure time.Time
 	ui.Watch(func() view {
 		v := view{visible: visible.Get(), nearby: nearby.Get()}
@@ -150,19 +158,29 @@ func renderPoster(source posterSource, fit ui.Fit, fallback ui.ImageSource, load
 			v.version = cache.completed.Get()
 		}
 		return v
-	}, func(v, _ view) {
+	}, func(v, prev view) {
 		if !v.visible {
 			failure = time.Time{}
 		}
 		if !v.visible && !v.nearby {
 			// Drop the bitmap when the row leaves the prefetch margin.
-			if seen {
-				src.Set(fallback)
-				done = false
+			if prev.visible || prev.nearby {
+				release()
+			} else if src.Peek() != nil {
+				// Keep a cache hit through the first layout only. Entering
+				// the margin cancels this before the next frame.
+				first := true
+				ui.OnFrame(func(ui.Frame) bool {
+					if first {
+						first = false
+						return true
+					}
+					release()
+					return false
+				})
 			}
 			return
 		}
-		seen = true
 		image, loaded, retryAt := cache.lookup(key, rawURL, load == nil, fallback)
 		done = loaded
 		src.Set(image)
@@ -204,7 +222,7 @@ func (p *posterCache) lookup(key, rawURL string, thumbnail bool, fallback ui.Ima
 			return entry.src, true, time.Time{}
 		}
 		if entry.recent != nil {
-			return fallback, entry.retryAt.IsZero(), entry.retryAt
+			return fallback, !entry.original && entry.retryAt.IsZero(), entry.retryAt
 		}
 	}
 	if thumbnail && key != rawURL {
@@ -219,30 +237,32 @@ func (p *posterCache) start(
 	source posterSource,
 	window *ui.Context,
 	load func() (ui.ImageSource, error),
-) bool {
+) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	// Completion wakes unresolved images instead of queuing stale rows.
+	entry := p.entries[source.key]
+	if entry != nil {
+		if entry.original {
+			// Release the thumbnail slot before competing with full covers.
+			source.rawURL, source.thumbnail = source.key, false
+		} else if entry.retryAt.IsZero() || time.Now().Before(entry.retryAt) {
+			return
+		}
+	}
 	pending, limit := &p.pending, posterMaxLoads
 	if source.thumbnail {
 		pending, limit = &p.thumbPending, thumbnailMaxLoads
 	}
 	if *pending >= limit {
-		return false
+		return
 	}
-
-	entry := p.entries[source.key]
 	if entry != nil {
-		if entry.retryAt.IsZero() || time.Now().Before(entry.retryAt) {
-			return false
-		}
 		p.recent.Remove(entry.recent)
 	}
-
 	p.entries[source.key] = &posterEntry{}
 	*pending++
 	go logging.Guard("fetchPoster", func() { p.fetch(source, window, load) })
-	return true
 }
 
 func (p *posterCache) fetch(source posterSource, window *ui.Context, load func() (ui.ImageSource, error)) {
@@ -254,7 +274,9 @@ func (p *posterCache) fetch(source posterSource, window *ui.Context, load func()
 			window.Post(func() { p.completed.Set(p.completed.Peek() + 1) })
 		}
 	}()
-	if load == nil {
+	if source.thumbnail {
+		src, err = p.downloadLimited(source.rawURL, source.maxSide, thumbnailBodyLimit)
+	} else if load == nil {
 		src, err = p.download(source.rawURL, source.maxSide)
 	} else {
 		src, err = load()
@@ -279,7 +301,9 @@ func (p *posterCache) finish(source posterSource, src ui.ImageSource, failed boo
 	key := source.key
 	if e := p.entries[key]; e != nil {
 		e.src = src
-		if failed {
+		if failed && source.thumbnail {
+			e.original = true
+		} else if failed {
 			e.retryAt = time.Now().Add(posterRetryDelay)
 		}
 		if bmp, ok := src.(*ui.Bitmap); ok {
@@ -299,17 +323,29 @@ func (p *posterCache) finish(source posterSource, src ui.ImageSource, failed boo
 }
 
 func (p *posterCache) download(rawURL string, maxSide int) (ui.ImageSource, error) {
+	return p.downloadLimited(rawURL, maxSide, posterBodyLimit)
+}
+
+func (p *posterCache) downloadLimited(rawURL string, maxSide, limit int) (ui.ImageSource, error) {
 	// The hero and thumbnail use separate decoded sizes of the same original.
 	p.mu.Lock()
 	if request := p.requests[rawURL]; request != nil {
 		p.mu.Unlock()
 		<-request.done
+		if request.err == errPosterTooLarge && limit > request.limit {
+			// The same URL can also be an original on another card.
+			return p.download(rawURL, maxSide)
+		}
 		if request.err != nil {
 			return nil, request.err
 		}
+		// A thumbnail joining an original must not decode its larger body.
+		if len(request.data) > limit {
+			return nil, errPosterTooLarge
+		}
 		return decodePoster(request.data, maxSide)
 	}
-	request := &posterRequest{done: make(chan struct{}), err: errors.New("poster download interrupted")}
+	request := &posterRequest{limit: limit, done: make(chan struct{}), err: errors.New("poster download interrupted")}
 	if p.requests == nil {
 		p.requests = make(map[string]*posterRequest)
 	}
@@ -322,7 +358,7 @@ func (p *posterCache) download(rawURL string, maxSide int) (ui.ImageSource, erro
 		close(request.done)
 		p.mu.Unlock()
 	}()
-	data, src, err := p.loadPoster(rawURL, maxSide)
+	data, src, err := p.loadPoster(rawURL, maxSide, limit)
 	request.data, request.err = data, err
 	return src, err
 }
@@ -331,14 +367,14 @@ var doubanPublicPoster = regexp.MustCompile(
 	`^https://img9\.doubanio\.com/view/photo/[sm]_ratio_poster/public/p[0-9]+\.jpg$`,
 )
 
-func (p *posterCache) loadPoster(rawURL string, maxSide int) ([]byte, ui.ImageSource, error) {
+func (p *posterCache) loadPoster(rawURL string, maxSide, limit int) ([]byte, ui.ImageSource, error) {
 	path := p.posterDiskPath(rawURL)
-	if data := readPosterFile(path); data != nil {
+	if data := readPosterFile(path, limit); data != nil {
 		if src, err := decodePoster(data, maxSide); err == nil {
 			return data, src, nil
 		}
 	}
-	data, expires, err := p.fetchPosterBytes(rawURL)
+	data, expires, err := p.fetchPosterBytes(rawURL, limit)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -347,7 +383,7 @@ func (p *posterCache) loadPoster(rawURL string, maxSide int) ([]byte, ui.ImageSo
 	if err != nil && doubanPublicPoster.MatchString(rawURL) &&
 		strings.HasPrefix(http.DetectContentType(data), "text/html") {
 		alternate := strings.Replace(rawURL, "img9.", "img3.", 1)
-		data, expires, err = p.fetchPosterBytes(alternate)
+		data, expires, err = p.fetchPosterBytes(alternate, limit)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -359,9 +395,16 @@ func (p *posterCache) loadPoster(rawURL string, maxSide int) ([]byte, ui.ImageSo
 	return data, src, err
 }
 
-const posterBodyLimit = 12 << 20
+// At most 12 small responses and 4 originals (including fallbacks):
+// 6 MiB + 48 MiB of encoded payloads, separate from bitmap storage.
+const (
+	thumbnailBodyLimit = 512 << 10
+	posterBodyLimit    = 12 << 20
+)
 
-func (p *posterCache) fetchPosterBytes(rawURL string) ([]byte, time.Time, error) {
+var errPosterTooLarge = errors.New("poster response exceeds size limit")
+
+func (p *posterCache) fetchPosterBytes(rawURL string, limit int) ([]byte, time.Time, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
@@ -380,12 +423,15 @@ func (p *posterCache) fetchPosterBytes(rawURL string) ([]byte, time.Time, error)
 	if resp.StatusCode != http.StatusOK {
 		return nil, time.Time{}, &posterHTTPError{status: resp.StatusCode}
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, posterBodyLimit+1))
+	if resp.ContentLength > int64(limit) {
+		return nil, time.Time{}, errPosterTooLarge
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
 	if err != nil {
 		return nil, time.Time{}, err
 	}
-	if len(data) > posterBodyLimit {
-		return nil, time.Time{}, errors.New("poster response exceeds size limit")
+	if len(data) > limit {
+		return nil, time.Time{}, errPosterTooLarge
 	}
 	return data, posterExpiry(resp.Header, time.Now()), nil
 }

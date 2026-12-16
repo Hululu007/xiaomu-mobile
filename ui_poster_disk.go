@@ -28,7 +28,7 @@ func (p *posterCache) posterDiskPath(rawURL string) string {
 }
 
 // A cache file's modification time is its freshness deadline.
-func readPosterFile(path string) []byte {
+func readPosterFile(path string, limit int) []byte {
 	if path == "" {
 		return nil
 	}
@@ -38,11 +38,11 @@ func readPosterFile(path string) []byte {
 	}
 	defer f.Close()
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > posterBodyLimit || !time.Now().Before(info.ModTime()) {
+	if err != nil || !info.Mode().IsRegular() || info.Size() > int64(limit) || !time.Now().Before(info.ModTime()) {
 		return nil
 	}
-	data, err := io.ReadAll(io.LimitReader(f, posterBodyLimit+1))
-	if err != nil || len(data) > posterBodyLimit {
+	data, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
+	if err != nil || len(data) > limit {
 		return nil
 	}
 	return data
