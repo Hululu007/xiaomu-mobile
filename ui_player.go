@@ -86,6 +86,7 @@ type playerState struct {
 	rate         float64
 	seekPos      float64
 	seekValue    *ui.Signal[float64]
+	seekDragging bool
 	dmLayer      ui.Element
 	episodeCtx   context.Context
 	cancel       context.CancelFunc
@@ -320,7 +321,7 @@ func (s *shell) startEngine(p *playerState, opened *playback.Opened) {
 		return
 	}
 	autoplay := !s.playbackInactive && !p.backgroundPaused
-	player, err := openVideo(s.win, opened.URL, autoplay)
+	player, err := openVideo(s.win, opened.URL, autoplay, p.live)
 	if err != nil {
 		if errors.Is(err, errors.ErrUnsupported) {
 			p.openErr = "这个设备上播放器还用不了，在手机上打开试试"
@@ -388,7 +389,7 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 		p.updateScreenAwake(p.playRequested() && !s.playbackInactive, mygo.Power.KeepAwake)
 		clockJumped := p.syncPlaybackClock(prev, st, now)
 		p.seekPos = st.Position.Seconds()
-		if p.seekValue != nil {
+		if p.seekValue != nil && !p.seekDragging {
 			p.seekValue.Set(p.seekPos)
 		}
 		if st.Ready && !p.backgroundPaused && p.needsResumeSeek() {
@@ -409,7 +410,7 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 		}
 		if playerLayoutChanged(prev, st) {
 			s.refresh()
-		} else if p.controlsChanged != nil && (prev.Playing != st.Playing || wasBuffering != isBuffering) {
+		} else if p.controlsChanged != nil && !p.seekDragging && (prev.Playing != st.Playing || wasBuffering != isBuffering) {
 			p.controlsChanged.Notify()
 		}
 	})
@@ -800,7 +801,11 @@ func (s *shell) playerStage(p *playerState, fullscreen bool) {
 					return
 				}
 				if !blocked && p.vp.Playing && p.panel == panelNone && p.controlsUntil.After(c.Now()) {
-					ui.OnCleanup(c.After(p.controlsUntil.Sub(c.Now()), controls.Notify))
+					ui.OnCleanup(c.After(p.controlsUntil.Sub(c.Now()), func() {
+						if !p.seekDragging {
+							controls.Notify()
+						}
+					}))
 				}
 				if !split {
 					s.playerTitleRow(p, fullscreen, right)
@@ -1207,10 +1212,18 @@ func (s *shell) playerSeek(p *playerState) {
 		ui.OnCleanup(func() {
 			if p.seekValue == value {
 				p.seekValue = nil
+				p.seekDragging = false
 			}
 		})
 		seek := ui.SliderBase(value, 0, hi).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Height(22), style.Padding(0, 7, 0, 7)).Label("播放进度")
-		ui.Effect(func() { value.Get(); seek.Repaint() })
+		cached := videoCacheRanges(p.player)
+		ui.Effect(func() {
+			value.Get()
+			if cached != nil {
+				cached.Get()
+			}
+			seek.Repaint()
+		})
 		seek.Draw(func(paint *ui.Painter, r ui.Rect) {
 			fraction := min(max(value.Peek()/hi, 0), 1)
 			x0, x1 := r.X+7, r.X+r.W-7
@@ -1219,12 +1232,53 @@ func (s *shell) playerSeek(p *playerState) {
 			paint.Fill(ui.Rect{X: x0, Y: trackY, W: width, H: 4}, style.RGBA(255, 255, 255, 0.28), 2)
 			fillW := width * float32(fraction)
 			paint.Fill(ui.Rect{X: x0, Y: trackY, W: fillW, H: 4}, colAccent, 2)
+			// A seek can leave several separate buffered intervals. Tint the
+			// played portion too so the user can see where rewind is cached.
+			if cached != nil && p.vp.Duration > 0 {
+				for _, span := range cached.Peek() {
+					start := min(max(span.Start.Seconds()/hi, 0), 1)
+					end := min(max(span.End.Seconds()/hi, 0), 1)
+					if end > start {
+						paint.Fill(ui.Rect{X: x0 + width*float32(start), Y: trackY, W: width * float32(end-start), H: 4}, style.RGBA(255, 255, 255, 0.42), 2)
+					}
+				}
+			}
 			paint.Fill(ui.Rect{X: x0 + fillW - 6.5, Y: r.Y + (r.H-13)/2, W: 13, H: 13}, style.RGB(255, 255, 255), 6.5)
 		})
-		seek.OnChange(func() {
+		c := ui.Current()
+		commit := func() {
 			if p.player != nil {
 				p.seekPlayback(p.player, time.Duration(value.Peek()*float64(time.Second)))
-				p.controlsUntil = time.Now().Add(4 * time.Second)
+				p.controlsUntil = c.Now().Add(4 * time.Second)
+			}
+		}
+		// SliderBase updates the preview on every move. Only release should
+		// interrupt the current download and seek to the new position.
+		seek.OnPointer(func(e ui.PointerEvent) {
+			if e.Button != 0 {
+				return
+			}
+			switch e.Kind {
+			case ui.PointerPress:
+				p.seekDragging = true
+			case ui.PointerRelease, ui.PointerCancel:
+				if !p.seekDragging {
+					return
+				}
+				p.seekDragging = false
+				if e.Kind == ui.PointerRelease {
+					commit()
+				} else {
+					value.Set(p.seekPos)
+				}
+				if p.controlsChanged != nil {
+					p.controlsChanged.Notify()
+				}
+			}
+		})
+		seek.OnChange(func() {
+			if !p.seekDragging { // Keyboard and accessibility actions.
+				commit()
 			}
 		})
 		ui.Text(func() string {

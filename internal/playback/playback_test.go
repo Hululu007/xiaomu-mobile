@@ -134,6 +134,97 @@ func TestOpenHLSRewritesAndInjectsHeaders(t *testing.T) {
 	}
 }
 
+func TestOpenHLSByteRanges(t *testing.T) {
+	ms := newMediaServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/index.m3u8":
+			fmt.Fprint(w, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nvideo.m3u8\n")
+		case "/video.m3u8":
+			fmt.Fprint(w, "#EXTM3U\n#EXTINF:4,\n#EXT-X-BYTERANGE:4@4\nall.ts\n#EXT-X-ENDLIST\n")
+		case "/all.ts":
+			http.ServeContent(w, r, "all.ts", time.Time{}, strings.NewReader("0123456789"))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	svc := New(nil, "")
+	defer svc.Close()
+	opened, err := svc.Open(t.Context(), catalog.Playback{URL: ms.URL + "/index.m3u8"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer opened.Close()
+	target := opened.URL
+	headers := map[string]string{"Range": "bytes=4-7"}
+	for _, path := range []string{"/index.m3u8", "/video.m3u8"} {
+		status, _, body := get(t, target, headers)
+		if status != http.StatusOK || ms.seen(path).Get("Range") != "" {
+			t.Fatalf("%s playlist requested partially, status=%d", path, status)
+		}
+		target = ""
+		for line := range strings.Lines(body) {
+			if strings.HasPrefix(line, "http://127.0.0.1:") {
+				target = strings.TrimSpace(line)
+			}
+		}
+		if target == "" {
+			t.Fatalf("no rewritten child of %s", path)
+		}
+	}
+	status, h, body := get(t, target, headers)
+	if status != http.StatusPartialContent || h.Get("Content-Range") != "bytes 4-7/10" || body != "4567" {
+		t.Fatalf("HLS range: upstream=%q status=%d body=%q, want 206 with 4567", ms.seen("/all.ts").Get("Range"), status, body)
+	}
+}
+
+func TestOpenStreamDeliversSeekPrefix(t *testing.T) {
+	const offset = 3 << 20
+	const length = 2 << 20
+	const prefix = 32 << 10
+	release := make(chan struct{})
+	defer close(release)
+	ms := newMediaServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "video/mp4")
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", offset, offset+length-1, offset+length))
+		w.Header().Set("Content-Length", fmt.Sprint(length))
+		w.Header().Set("ETag", `"current"`)
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = io.WriteString(w, strings.Repeat("x", prefix))
+		w.(http.Flusher).Flush()
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	})
+	svc := New(nil, "")
+	defer svc.Close()
+	opened, err := svc.Open(t.Context(), catalog.Playback{Streams: []catalog.Stream{
+		{URL: ms.URL + "/movie.mp4", NativePlayable: true},
+	}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer opened.Close()
+	req, err := http.NewRequest(http.MethodGet, opened.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Range", "bytes=3145728-")
+	client := http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("first 32 KiB blocked on the rest of the stream: %v", err)
+	}
+	defer resp.Body.Close()
+	buf := make([]byte, prefix)
+	if _, err := io.ReadFull(resp.Body, buf); err != nil || string(buf) != strings.Repeat("x", prefix) {
+		t.Fatalf("bad seek prefix: %v", err)
+	}
+	if got := ms.seen("/movie.mp4").Get("Range"); got != "bytes=3145728-" || resp.Header.Get("ETag") != `"current"` {
+		t.Fatalf("proxy changed player range or validator: range=%q tag=%q", got, resp.Header.Get("ETag"))
+	}
+}
+
 func TestOpenRangePassthrough(t *testing.T) {
 	content := []byte("0123456789abcdef")
 	ms := newMediaServer(t, func(w http.ResponseWriter, r *http.Request) {

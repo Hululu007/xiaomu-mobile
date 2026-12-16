@@ -2,6 +2,7 @@ package main
 
 import (
 	"runtime"
+	"slices"
 	"time"
 
 	mpv "github.com/arixbit/mygo-player"
@@ -38,29 +39,49 @@ func (v *systemVideo) resumeFrame(w, h int) []byte { return captureResumeFrame(w
 type mpvVideo struct {
 	*mpv.Player
 	onState func(videoplayer.State) // UI thread only
+	cached  *ui.Signal[[]mpv.CacheRange]
+	buffer  rebufferPolicy
 }
 
-func openVideo(win *mygo.Window, url string, autoplay bool) (videoEngine, error) {
+func openVideo(win *mygo.Window, url string, autoplay, live bool) (videoEngine, error) {
 	if runtime.GOOS == "ios" || runtime.GOOS == "android" {
-		if video, err := openMPV(win, url, autoplay); err == nil {
+		opts := mpvOpenOptions(autoplay, live, mygo.Network.Status())
+		if video, err := openMPV(win, url, opts, live); err == nil {
 			return video, nil
 		}
 	}
 	return openSystemVideo(win, url, autoplay)
 }
 
-func openMPV(win *mygo.Window, url string, autoplay bool) (*mpvVideo, error) {
+// The session proxy handles credentials and forwards each request as-is.
+// Only mygo-player schedules parallel ranges and HLS segment read-ahead.
+func mpvOpenOptions(autoplay, live bool, network mygo.NetworkStatus) mpv.OpenOptions {
+	return mpv.OpenOptions{
+		Paused:              !autoplay,
+		NetworkAcceleration: !live && network.Online && !network.Metered,
+	}
+}
+
+func openMPV(win *mygo.Window, url string, opts mpv.OpenOptions, live bool) (*mpvVideo, error) {
 	v := &mpvVideo{}
+	if !live {
+		v.cached = ui.NewSignalFunc([]mpv.CacheRange(nil), slices.Equal[[]mpv.CacheRange])
+	}
 	preventSleep := false
 	player, err := mpv.New(mpv.Options{
 		PreventSleep: &preventSleep,
-		ExtraOptions: map[string]string{"sid": "no", "sub-auto": "no"},
+		ExtraOptions: mpvExtraOptions(live, opts.NetworkAcceleration),
 		OnStateChange: func() {
 			// Close waits for the mpv event loop. Never make that loop wait
 			// for the UI thread, even when Open reports a change inline.
 			win.Update(func() {
 				if v.onState != nil {
-					v.onState(mpvState(v.Snapshot()))
+					snap := v.Snapshot()
+					if v.cached != nil {
+						v.cached.Set(snap.CachedRanges)
+						v.buffer.update(v.Player, snap, time.Now())
+					}
+					v.onState(mpvState(snap))
 				}
 			})
 		},
@@ -69,7 +90,7 @@ func openMPV(win *mygo.Window, url string, autoplay bool) (*mpvVideo, error) {
 		return nil, err
 	}
 	v.Player = player
-	if err := player.Open(url, mpv.OpenOptions{Paused: !autoplay}); err != nil {
+	if err := player.Open(url, opts); err != nil {
 		_ = player.Close()
 		return nil, err
 	}
@@ -124,8 +145,11 @@ func watchAndroidSurface(video ui.Element, player interface {
 func (v *mpvVideo) OnState(fn func(videoplayer.State)) { v.onState = fn }
 func (v *mpvVideo) Play()                              { _ = v.Player.Play() }
 func (v *mpvVideo) Pause()                             { _ = v.Player.Pause() }
-func (v *mpvVideo) Seek(pos time.Duration)             { _ = v.Player.Seek(pos) }
-func (v *mpvVideo) SetVolume(level float64)            { _ = v.Player.SetVolume(level * 100) }
+func (v *mpvVideo) Seek(pos time.Duration) {
+	v.buffer.reset(v.Player)
+	_ = v.Player.Seek(pos)
+}
+func (v *mpvVideo) SetVolume(level float64) { _ = v.Player.SetVolume(level * 100) }
 
 func (v *mpvVideo) SetRate(rate float64) {
 	// The native rate control also resumes after a hold-to-rewind pause.
