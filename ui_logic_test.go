@@ -590,3 +590,25 @@ func TestSearchGroupTimeoutFlag(t *testing.T) {
 		t.Errorf("network group marked timeout: %+v", g)
 	}
 }
+
+func TestChartThumbnails(t *testing.T) {
+	const cover = "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p123.jpg"
+	const small = "https://img3.doubanio.com/view/photo/s_ratio_poster/public/p123.jpg"
+	const explicit = "https://example.com/small.jpg"
+	for _, tc := range []struct {
+		name, cover, thumb, want string
+	}{
+		{"movie or cached chart without thumbnail", cover, "", small},
+		{"prefer supplied thumbnail", cover, explicit, explicit},
+		{"other host", "https://example.com/view/photo/m_ratio_poster/public/p123.jpg", "", ""},
+		{"query", cover + "?version=1", "", ""},
+		{"no artwork", "", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card := hotCards([]douban.Subject{{Cover: tc.cover, Thumb: tc.thumb}})[0]
+			if card.Thumb != tc.want || card.Cover != tc.cover {
+				t.Fatalf("thumbnail=%q, cover=%q", card.Thumb, card.Cover)
+			}
+		})
+	}
+}

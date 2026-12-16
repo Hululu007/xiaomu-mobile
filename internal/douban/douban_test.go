@@ -85,7 +85,7 @@ func TestFetchAllCollectionsAndPersistIndependently(t *testing.T) {
 		case wantPaths[Hot]:
 			// subject_real_time_hotest can include non-video items such as books/music.
 			fmt.Fprint(w, `{"total":20,"subject_collection_items":[
-				{"id":"10","title":"hot","type":"tv","pic":{"large":"https://example.com/hot.jpg"},"rating":{"value":8.7},"rank":1},
+				{"id":"10","title":"hot","type":"tv","pic":{"large":"https://example.com/hot.jpg","normal":"https://example.com/small.jpg"},"rating":{"value":8.7},"rank":1},
 				{"id":"11","title":"一本热书","type":"book","rating":{"value":9.1},"rank":2},
 				{"id":"12","title":"一首热歌","type":"music","rating":{"value":8.8},"rank":3}
 			]}`)
@@ -95,7 +95,7 @@ func TestFetchAllCollectionsAndPersistIndependently(t *testing.T) {
 			]}`)
 		default:
 			name := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/rexxar/api/v2/subject_collection/"), "/items")
-			fmt.Fprintf(w, `{"total":10,"subject_collection_items":[{"id":%q,"title":%q,"type":"tv","pic":{"normal":"https://example.com/p.jpg"},"rating":{"value":8.1},"episodes_info":"更新至8集"}]}`, name, name)
+			fmt.Fprintf(w, `{"total":10,"subject_collection_items":[{"id":%q,"title":%q,"type":"tv","pic":{"large":"https://example.com/full.jpg","normal":"https://example.com/p.jpg"},"rating":{"value":8.1},"episodes_info":"更新至8集"}]}`, name, name)
 		}
 	})
 
@@ -124,6 +124,14 @@ func TestFetchAllCollectionsAndPersistIndependently(t *testing.T) {
 		}
 	}
 
+	for _, kind := range []Kind{TV, Show, Animation, Documentary} {
+		chart := c.Cached(kind)
+		if len(chart.Subjects) != 1 || chart.Subjects[0].Thumb != "https://example.com/p.jpg" ||
+			chart.Subjects[0].Cover != "https://example.com/full.jpg" {
+			t.Errorf("%s cached covers: %+v", kind, chart.Subjects)
+		}
+	}
+
 	movie := c.Cached(Movie)
 	if len(movie.Subjects) != 2 || movie.Subjects[0].Cover != "https://example.com/movie.jpg" || movie.Subjects[0].Rating != "8.5" || movie.Subjects[1].Rating != "" || movie.Subjects[1].Episodes != "更新至12集" || !movie.HasMore() {
 		t.Fatalf("movie=%+v", movie)
@@ -131,6 +139,9 @@ func TestFetchAllCollectionsAndPersistIndependently(t *testing.T) {
 	hot := c.Cached(Hot)
 	if len(hot.Subjects) != 1 || hot.Subjects[0].Title != "hot" || hot.Subjects[0].Rank != 1 || hot.Next != 3 || !hot.HasMore() {
 		t.Fatalf("hot=%+v", hot)
+	}
+	if hot.Subjects[0].Cover != "https://example.com/hot.jpg" || hot.Subjects[0].Thumb != "https://example.com/small.jpg" {
+		t.Fatalf("cached cover sizes: %+v", hot.Subjects[0])
 	}
 	short := c.Cached(ShortDrama)
 	if len(short.Subjects) != 1 || short.Subjects[0].Title != "热门短剧演示" || short.Subjects[0].Rating != "7.8" || short.Next != 2 || !short.HasMore() {

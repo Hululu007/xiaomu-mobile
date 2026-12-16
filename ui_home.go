@@ -442,7 +442,7 @@ func (s *shell) hotCardView(card hotCard) {
 func posterCell(card hotCard) ui.Element {
 	col := ui.Column().Style(style.Gap(4))
 	col.Children(func() {
-		posterImage(card.Cover, 300).Style(style.Width(style.Fill), style.AspectRatio(3.0/4.2), style.Radius(9))
+		thumbnailPosterImage(card.Cover, card.Thumb, 300).Style(style.Width(style.Fill), style.AspectRatio(3.0/4.2), style.Radius(9))
 		ui.Text(card.Title).Style(style.FontSize(12), style.TextColor(colText), style.SingleLine(true), style.MaxLines(1))
 		if card.Meta != "" {
 			ui.Text(card.Meta).Style(style.FontSize(10), style.TextColor(colMuted), style.SingleLine(true), style.MaxLines(1))
