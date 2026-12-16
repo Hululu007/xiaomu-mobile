@@ -12,7 +12,11 @@
   "version": "0.1.6",
   "icon": "resources/icon.png",
   "ios": {
-    "distribution": "unsigned"
+    "distribution": "unsigned",
+    "infoPlist": {
+      "CFBundleDisplayName": "小幕",
+      "CFBundleName": "小幕"
+    }
   },
   "android": {
     "splash": "#0b1530",
