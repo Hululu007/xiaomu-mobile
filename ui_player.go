@@ -14,6 +14,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"time"
 
@@ -693,6 +694,15 @@ func (s *shell) playerView() {
 	})
 }
 
+// On iOS MyGo can keep the portrait status bar inset after rotation.
+// Preserve it until the fullscreen window actually turns landscape.
+func fullscreenTopInset(goos string, size ui.Size, top float32) float32 {
+	if goos == "ios" && size.Width > size.Height {
+		return 0
+	}
+	return top
+}
+
 // playerStage is the video area with danmaku overlay and controls.
 // Portrait: 16:9 at the top of the page. Fullscreen: the landscape window.
 func (s *shell) playerStage(p *playerState, fullscreen bool) {
@@ -700,7 +710,7 @@ func (s *shell) playerStage(p *playerState, fullscreen bool) {
 	size := c.Size().Peek()
 	width, height := size.Width, size.Height
 	insets := c.SafeArea().Peek()
-	top, right, bottom, left := insets.Top, insets.Right, insets.Bottom, insets.Left
+	right, bottom, left := insets.Right, insets.Bottom, insets.Left
 	blocked := p.opening || p.openErr != "" || p.vp.Error != ""
 	split := fullscreen && !blocked && p.hasLandscapeDrawer()
 	doubleTap := !blocked && !p.closing && !c.WindowHidden().Peek() &&
@@ -719,7 +729,7 @@ func (s *shell) playerStage(p *playerState, fullscreen bool) {
 	stage := ui.Box().Style(style.Width(style.Fill), style.Background(colVideoBG), style.Overflow(style.Clip))
 	if fullscreen {
 		stage.Style(style.Height(style.Fill))
-		height -= top
+		height -= fullscreenTopInset(runtime.GOOS, size, insets.Top)
 	} else {
 		stage.Style(style.AspectRatio(16.0/9.0), style.NoShrink(true))
 		height = width * 9 / 16
@@ -925,8 +935,7 @@ const (
 func (s *shell) playerTitleRow(p *playerState, fullscreen bool, right float32) {
 	c := ui.Current()
 	left := c.SafeArea().Get().Left
-	// The stage itself begins below the status inset, so this row
-	// only keeps the notch clear on the sides.
+	// The page handles the top inset. Keep the notch clear on the sides.
 	row := ui.Row().Style(style.Position(style.Absolute), style.Left(left), style.Right(right), style.Top(0), style.Padding(8, 14, 8, 14), style.Gap(10), style.Align(style.Center)).PassThrough(true)
 	if fullscreen {
 		row.Style(style.Top(landscapeHeaderTop), style.Padding(0, 14))

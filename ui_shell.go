@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"runtime"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -142,7 +143,7 @@ func (s *shell) page() {
 		in := c.SafeArea().Get()
 		if s.player != nil {
 			if s.player.fullscreen {
-				return style.Pad(in.Top, 0, 0, 0)
+				return style.Pad(fullscreenTopInset(runtime.GOOS, c.Size().Get(), in.Top), 0, 0, 0)
 			}
 			return style.Pad(in.Top, 0, in.Bottom, 0)
 		}
