@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/arixbit/xiaomu-mobile/internal/danmaku"
@@ -29,30 +30,28 @@ func danmakuMark(name string) ui.ImageSource {
 	return image
 }
 
-func danmakuPlatformMark(c *ui.Context, name string) {
+func danmakuPlatformMark(name string) {
 	if mark := danmakuPlatformMarks[name]; mark != nil {
-		ui.Image(c, mark).Size(24, 24).Radius(5).Shrink(0).Role(ui.RoleImage).Label(name)
+		ui.Image(func() ui.ImageSource { return mark }).Style(style.Width(24), style.Height(24), style.Radius(5), style.NoShrink(true)).Role(ui.RoleImage).Label(name)
 		return
 	}
-	ui.Text(c, name).FontSize(11).TextColor(colAccentLt).MaxWidth(44).SingleLine().Shrink(0)
+	ui.Text(name).Style(style.FontSize(11), style.TextColor(colAccentLt), style.MaxWidth(44), style.SingleLine(true), style.NoShrink(true))
 }
 
-func (p *playerState) danmakuCurrentCard(c *ui.Context) {
+func (p *playerState) danmakuCurrentCard() {
 	platform, title := danmakuCandidateLabel(p.dmSource)
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Padding(7, 10).
-		Background(ui.RGBA(255, 255, 255, 0.06)).Border(1, ui.RGBA(255, 255, 255, 0.09)).
-		Radius(12).Margin(0, 0, 6, 0).Children(func() {
+	ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Padding(7, 10), style.Background(style.RGBA(255, 255, 255, 0.06)), style.BorderWidth(1), style.BorderColor(style.RGBA(255, 255, 255, 0.09)), style.Radius(12), style.Margin(0, 0, 6, 0)).Children(func() {
 		if platform == "弹幕" {
-			iconBox(c, 24, colText, iconDanmaku)
+			iconBox(24, colText, iconDanmaku)
 		} else {
-			danmakuPlatformMark(c, platform)
+			danmakuPlatformMark(platform)
 		}
-		ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(4).Children(func() {
-				ui.Text(c, "当前弹幕").FontSize(11).TextColor(colMuted).Grow(1).Basis(0).MinWidth(0).SingleLine()
-				ui.Text(c, danmakuCountNumber(len(p.dmRaw))+" 条").FontSize(11).TextColor(colMuted).Shrink(0)
+		ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(4)).Children(func() {
+				ui.Text("当前弹幕").Style(style.FontSize(11), style.TextColor(colMuted), style.Grow(1), style.Basis(0), style.MinWidth(0), style.SingleLine(true))
+				ui.Text(danmakuCountNumber(len(p.dmRaw))+" 条").Style(style.FontSize(11), style.TextColor(colMuted), style.NoShrink(true))
 			})
-			danmakuScrollingTitle(c, title)
+			danmakuScrollingTitle(title)
 		})
 	})
 }
@@ -124,42 +123,48 @@ func (s *shell) countDanmakuCandidate(p *playerState, id string) {
 	})
 }
 
-func danmakuScrollingTitle(c *ui.Context, title string) {
+func danmakuScrollingTitle(title string) {
+	c := ui.Current()
 	const fontSize = 12.5
-	if c.Preferences().ReduceMotion {
-		ui.Text(c, title).FillWidth().FontSize(fontSize).TextColor(colText)
-		return
-	}
+	ui.Show(func() bool { return c.Preferences().ReduceMotion }, func() {
+		ui.Text(title).Style(style.Width(style.Fill), style.FontSize(fontSize), style.TextColor(colText))
+	}, func() {
+		danmakuMarquee(title, fontSize)
+	})
+}
+
+func danmakuMarquee(title string, fontSize float32) {
 	const pause = time.Second
 	const speed = 32 // DIPs per second
-	box := ui.Box(c).FillWidth().Height(18).Role(ui.RoleGroup).Label(title)
-	start := ui.Local(box, title, func() time.Time { return time.Time{} })
-	span := ui.Span{Text: title, Size: fontSize, Color: colText}
+	box := ui.Box().Style(style.Width(style.Fill), style.Height(18)).Role(ui.RoleGroup).Label(title)
+	var start time.Time
+	span := ui.Span{Text: title, Style: style.Of(style.FontSize(fontSize), style.TextColor(colText))}
 	box.Draw(func(p *ui.Painter, r ui.Rect) {
-		w, h := p.MeasureText(0, span)
+		layout := p.ShapeText(title, span.Style, 0)
+		w, h := layout.Width, layout.Height
 		overflow := w - r.W
 		var offset float32
 		if overflow > 0 && r.W > 0 {
 			now := p.Now()
 			if start.IsZero() {
-				*start = now
+				start = now
 			}
 			travel := time.Duration(float64(overflow) / speed * float64(time.Second))
 			period := travel + 2*pause
-			elapsed := now.Sub(*start) % period
+			elapsed := now.Sub(start) % period
 			switch {
 			case elapsed < pause:
-				p.After(pause - elapsed)
+				p.RepaintAfter(pause - elapsed)
 			case elapsed < pause+travel:
 				offset = float32((elapsed - pause).Seconds() * speed)
 				p.AnimationFrameRate(30)
 			default:
 				offset = overflow
-				p.After(period - elapsed)
+				p.RepaintAfter(period - elapsed)
 			}
 		}
 		p.Clip(r, 0, func() {
-			p.RichText(r.X-offset, r.Y+(r.H-h)/2, 0, span)
+			p.Text(layout, r.X-offset, r.Y+(r.H-h)/2, colText)
 		})
 	})
 }

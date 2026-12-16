@@ -32,11 +32,11 @@ func TestDetailEpisodeDoubleTapPlaysSelection(t *testing.T) {
 				resume:    store.History{Episode: "第4集", Line: "线路一", Position: 48},
 				hasResume: true,
 			}
-			tt := ui.NewTester(func(c *ui.Context) { s.episodesSection(c, d) }, 390, 300)
+			tt := ui.NewTester(func() { s.episodesSection(d) }, 390, 300)
 			tapAt := func(rect ui.Rect) {
 				x, y := rect.X+rect.W/2, rect.Y+rect.H/2
-				tt.FingerDown(x, y)
-				tt.FingerUp(x, y)
+				tt.FingerDown(ui.Point{X: x, Y: y})
+				tt.FingerUp(ui.Point{X: x, Y: y})
 			}
 			find := func(label string) ui.Rect {
 				t.Helper()
@@ -77,11 +77,10 @@ func TestScrollEpisodeStripKeepsTwoEarlierChips(t *testing.T) {
 	for i := range widths {
 		widths[i] = chip
 	}
-	var scroll ui.ScrollState
-	scrollEpisodeStripWidths(&scroll, 19, widths, gap, view)
+	offset := episodeStripOffset(19, widths, gap, view)
 	want := float32(17) * (chip + gap)
-	if scroll.X != want {
-		t.Fatalf("equal chips should park the selection two places in, got %v want %v", scroll.X, want)
+	if offset != want {
+		t.Fatalf("equal chips should park the selection two places in, got %v want %v", offset, want)
 	}
 }
 
@@ -99,9 +98,9 @@ func TestEpisodeNumbersKeepTheirStandardWidth(t *testing.T) {
 	} {
 		t.Run(page.name, func(t *testing.T) {
 			render := func(names []string) *ui.Tester {
-				return ui.NewTester(func(c *ui.Context) {
-					showEpisodeChoices(c, names, 0, page.open, nil, nil, float32(page.width), 0, false, func(int) {})
-				}, page.width, 300)
+				return ui.NewTester(func() {
+					showEpisodeChoices(names, 0, page.open, nil, nil, float32(page.width), 0, false, func(int) {})
+				}, float32(page.width), 300)
 			}
 			rect := func(tt *ui.Tester, label string) ui.Rect {
 				t.Helper()
@@ -132,26 +131,28 @@ func TestEpisodeGridReclaimsStripPeekWidth(t *testing.T) {
 	const width, inset = 390, 16
 	const contentEnd = width - inset
 	names := []string{"1", "2", "3", "4", "5", "6", "7"}
-	open := false
-	tt := ui.NewTester(func(c *ui.Context) {
-		showEpisodeChoices(c, names, 0, open, nil, nil, width-2*inset, inset, false, func(int) {})
+	open := ui.NewSignal(false)
+	tt := ui.NewTester(func() {
+		ui.Dynamic(func() { showEpisodeChoices(names, 0, open.Get(), nil, nil, width-2*inset, inset, false, func(int) {}) })
 	}, width, 180)
 	fifth, fifthOK := tt.Find("5")
 	sixth, sixthOK := tt.Find("6")
+	// MyGo 1.0 Find returns the full box, including its clipped part.
+	sixth = sixth.Intersect(ui.Rect{X: inset, W: width - 2*inset, H: 180})
 	if !fifthOK || !sixthOK || sixth.Y != fifth.Y || sixth.W <= 0 || sixth.W >= fifth.W ||
 		math.Abs(float64(sixth.X+sixth.W-contentEnd)) > 0.1 {
 		t.Fatalf("the strip should show the first five chips and only a peek of the sixth: fifth %+v sixth %+v", fifth, sixth)
 	}
 	y := fifth.Y + fifth.H/2
-	tt.FingerDown(280, y)
-	tt.FingerMove(260, y)
-	tt.FingerMove(190, y)
-	tt.FingerUp(190, y)
+	tt.FingerDown(ui.Point{X: 280, Y: y})
+	tt.FingerMove(ui.Point{X: 260, Y: y})
+	tt.FingerMove(ui.Point{X: 190, Y: y})
+	tt.FingerUp(ui.Point{X: 190, Y: y})
 	if scrolled, ok := tt.Find("6"); !ok || math.Abs(float64(scrolled.W-fifth.W)) > 0.1 {
 		t.Fatalf("swiping should reveal the full sixth episode: %+v", scrolled)
 	}
 
-	open = true
+	open.Set(true)
 	tt.Frame()
 	expandedFifth, fifthOK := tt.Find("5")
 	expandedSixth, sixthOK := tt.Find("6")
@@ -178,6 +179,7 @@ func TestPortraitEpisodesFillTabletContentWidth(t *testing.T) {
 			tt := ui.NewTester(s.view, width, 1366)
 			stripFifth, fifthOK := tt.Find("五")
 			peek, peekOK := tt.Find("六")
+			peek = peek.Intersect(ui.Rect{X: inset, W: width - 2*inset, H: 1366})
 			if !fifthOK || !peekOK || stripFifth.Y != peek.Y || peek.W <= 0 || peek.W >= stripFifth.W ||
 				math.Abs(float64(peek.X+peek.W-(width-inset))) > 0.1 {
 				t.Fatalf("the strip should reach the right page margin with a peek of episode six: fifth %+v sixth %+v", stripFifth, peek)
@@ -201,8 +203,8 @@ func TestExpandedLongTitleKeepsNumberedEpisodesInFiveColumns(t *testing.T) {
 	const title = "2026年12月10日 年度特辑 纯享完整版 幕后花絮与嘉宾采访"
 	const width = 240
 	names := []string{"第1集", "第二集", "三", "４", "五", "六", title, "第7集"}
-	tt := ui.NewTester(func(c *ui.Context) {
-		showEpisodeChoices(c, names, 0, true, nil, nil, width, 0, false, func(int) {})
+	tt := ui.NewTester(func() {
+		showEpisodeChoices(names, 0, true, nil, nil, width, 0, false, func(int) {})
 	}, width, 300)
 	first, firstOK := tt.Find("1")
 	fifth, fifthOK := tt.Find("五")
@@ -222,8 +224,8 @@ func TestExpandedLongTitleKeepsNumberedEpisodesInFiveColumns(t *testing.T) {
 func TestExpandedNumberLabelsStayInFiveColumnsOnNarrowPanel(t *testing.T) {
 	const width = 160
 	names := []string{"第一百二十集", "一", "二", "三", "四", "五"}
-	tt := ui.NewTester(func(c *ui.Context) {
-		showEpisodeChoices(c, names, 0, true, nil, nil, width, 0, false, func(int) {})
+	tt := ui.NewTester(func() {
+		showEpisodeChoices(names, 0, true, nil, nil, width, 0, false, func(int) {})
 	}, width, 300)
 	second, secondOK := tt.Find("一")
 	fifth, fifthOK := tt.Find("四")
@@ -237,8 +239,8 @@ func TestExpandedNumberLabelsStayInFiveColumnsOnNarrowPanel(t *testing.T) {
 func TestExpandedDigitLabelsOverThreeDigitsUseFullRows(t *testing.T) {
 	const width = 390
 	names := []string{"1", "02", "第123集", "１２４", "五", "1000", "20260905", "２０２６０９０６"}
-	tt := ui.NewTester(func(c *ui.Context) {
-		showEpisodeChoices(c, names, 0, true, nil, nil, width, 0, false, func(int) {})
+	tt := ui.NewTester(func() {
+		showEpisodeChoices(names, 0, true, nil, nil, width, 0, false, func(int) {})
 	}, width, 300)
 	first, found := tt.Find("1")
 	if !found {

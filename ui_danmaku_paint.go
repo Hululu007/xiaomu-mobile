@@ -6,6 +6,7 @@ import (
 
 	"github.com/arixbit/xiaomu-mobile/internal/danmaku"
 	"github.com/egoist/mygo/plugins/videoplayer"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -34,6 +35,7 @@ const (
 
 type dmLayoutEntry struct {
 	layout *ui.TextLayout
+	spans  []ui.Span
 	width  float32
 	gen    uint32
 }
@@ -97,17 +99,6 @@ func (p *playerState) syncPlaybackClock(prev, st videoplayer.State, now time.Tim
 	return false
 }
 
-// needsStateInvalidate reports whether an OnState update requires rebuilding
-// the full UI tree. During steady playback with controls hidden, only Position
-// advances; skipping win.Invalidate() keeps mygo on its partial-repaint path
-// instead of rebuilding and re-laying out the player view 4 times a second.
-func (p *playerState) needsStateInvalidate(prev, st videoplayer.State, wasBuffering, isBuffering, clockJumped, controlsVisible bool) bool {
-	return controlsVisible || clockJumped || wasBuffering != isBuffering ||
-		prev.Ready != st.Ready || prev.Playing != st.Playing || prev.Ended != st.Ended ||
-		prev.Width != st.Width || prev.Height != st.Height ||
-		prev.Duration != st.Duration || prev.Error != st.Error
-}
-
 // estimatedMediaPosition is the video clock at now. While playing
 // it advances from the last player report, so danmaku moves every
 // frame instead of jumping when the next report arrives.
@@ -168,14 +159,16 @@ func (p *playerState) danmakuLayout(text string, size float32, op uint8) *dmLayo
 		return entry
 	}
 	outlineAlpha := (float32(op) / 255) * dmStrokeAlphaFactor
-	stroke := ui.NewTextStroke(dmStrokeWidthDIP, ui.RGBA(0, 0, 0, outlineAlpha))
-	layout := ui.ShapeRichText([]ui.Span{{Text: text, Stroke: stroke}}, ui.Font{Size: size}, 0)
-	w, _ := layout.Size()
+	stroke := ui.TextStroke(dmStrokeWidthDIP, s.RGBA(0, 0, 0, outlineAlpha))
+	spans := []ui.Span{{Text: text, Style: stroke}}
+	layout := ui.ShapeRichText(spans, s.FontSize(size), 0)
+	w := layout.Width
 	if w <= 0 || math.IsNaN(float64(w)) || math.IsInf(float64(w), 0) {
 		return nil
 	}
 	entry := &dmLayoutEntry{
 		layout: layout,
+		spans:  spans,
 		width:  w,
 		gen:    p.dmLayoutGen,
 	}
@@ -220,8 +213,8 @@ func (p *playerState) paintDanmaku(paint *ui.Painter, area ui.Rect, sprites []da
 			// constant subpixel phase across frames (4x less atlas churn, no shimmer).
 			sx := float32(math.Round(float64(x*scale))) * invScale
 			sy := float32(math.Round(float64(y*scale))) * invScale
-			fill := ui.RGBA(uint8(sp.Color>>16), uint8(sp.Color>>8), uint8(sp.Color), opacity)
-			paint.TextLayout(entry.layout, sx, sy, fill)
+			fill := s.RGBA(uint8(sp.Color>>16), uint8(sp.Color>>8), uint8(sp.Color), opacity)
+			paint.TextSpans(entry.layout, entry.spans, sx, sy, fill)
 		}
 	})
 	if len(p.dmLayouts) <= dmLayoutCap {

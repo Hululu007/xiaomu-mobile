@@ -13,6 +13,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -32,8 +33,8 @@ func TestPosterLoadPanicReleasesWaitersAndCapacity(t *testing.T) {
 			})},
 		}
 		const rawURL = "https://example.com/shared.jpg"
-		cache.start(rawURL, "thumbnail", 10, ui.Services{}, nil)
-		cache.start(rawURL, "hero", 20, ui.Services{}, nil)
+		cache.start(rawURL, "thumbnail", 10, nil, nil)
+		cache.start(rawURL, "hero", 20, nil, nil)
 		synctest.Wait()
 		close(release)
 		synctest.Wait()
@@ -67,15 +68,15 @@ func TestPosterImageBoundsLoadsAndRefreshes(t *testing.T) {
 				}, nil
 			})},
 		}
-		tt := ui.NewTester(func(c *ui.Context) {
-			ui.Scroll(c).Fill().Children(func() {
-				ui.Row(c).Children(func() {
-					for i, path := range urls {
-						posterImage(c.Key(i), host+path, 8).Size(8, 8)
+		tt := ui.NewTester(func() {
+			ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				ui.Row().Children(func() {
+					for _, path := range urls {
+						posterImage(host+path, 8).Style(s.Width(8), s.Height(8))
 					}
 				})
-				ui.Box(c).Height(400).Shrink(0)
-				posterImage(c, host+"far", 8).Size(8, 8)
+				ui.Box().Style(s.Height(400), s.NoShrink(true))
+				posterImage(host+"far", 8).Style(s.Width(8), s.Height(8))
 			})
 		}, 64, 24)
 
@@ -90,14 +91,14 @@ func TestPosterImageBoundsLoadsAndRefreshes(t *testing.T) {
 		if len(started) != 5 {
 			t.Errorf("made %d requests, want 5 distinct covers", len(started))
 		}
-		if !tt.FramePending() {
+		if !tt.FrameRequested() {
 			t.Fatal("poster completion did not request a redraw")
 		}
 		tt.Frame()
 		if after := tt.Image().RGBAAt(3, 3); after == before {
 			t.Errorf("redraw still shows the placeholder at the first cover: %v", after)
 		}
-		tt.Scroll(12, 12, 0, 600)
+		tt.Scroll(ui.Point{X: 12, Y: 12}, 0, 600)
 		synctest.Wait()
 		if len(started) != 6 {
 			t.Errorf("made %d requests after reaching the far cover, want 6", len(started))
@@ -168,8 +169,8 @@ func TestLargePosterImageShowsThumbnailUntilSeparateDecodeCompletes(t *testing.T
 				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(data.Bytes()))}, nil
 			})},
 		}
-		tt := ui.NewTester(func(c *ui.Context) {
-			largePosterImage(c, cover).Size(30, 40)
+		tt := ui.NewTester(func() {
+			largePosterImage(cover).Style(s.Width(30), s.Height(40))
 		}, 40, 50)
 		synctest.Wait()
 		first := tt.Image().RGBAAt(15, 15)

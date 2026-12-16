@@ -5,16 +5,17 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/plugins/camera"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // scanState is the QR import overlay (D12): camera preview full-screen,
 // first code read fills the import field and starts the import.
 type scanState struct {
-	cam    *camera.Camera
-	live   bool // true: live-source import field; false: config import field
-	err    string
-	done   bool
+	cam  *camera.Camera
+	live bool // true: live-source import field; false: config import field
+	err  string
+	done bool
 }
 
 func (s *shell) openScan(live bool) {
@@ -68,22 +69,22 @@ func (s *shell) closeScan() {
 	s.scan = nil
 }
 
-func (s *shell) scanView(c *ui.Context) {
+func (s *shell) scanView() {
 	st := s.scan
-	ui.Column(c).Fill().Children(func() {
-		ui.Row(c).FillWidth().Padding(10, 16, 6, 16).Gap(10).AlignItems(ui.Center).Shrink(0).Children(func() {
-			if ui.Text(c, "‹ 返回").FontSize(16).TextColor(colText).Clicked() {
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Padding(10, 16, 6, 16), style.Gap(10), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			ui.Text("‹ 返回").Style(style.FontSize(16), style.TextColor(colText)).OnClick(s.action(func() {
 				s.closeScan()
-			}
-			ui.Text(c, "扫码导入").FontSize(16).FontWeight(600).TextColor(colText)
+			}))
+			ui.Text("扫码导入").Style(style.FontSize(16), style.FontWeight(600), style.TextColor(colText))
 		})
 		if st.err != "" {
-			ui.Text(c, st.err).FontSize(14).TextColor(colMuted).Padding(16, 16)
+			ui.Text(st.err).Style(style.FontSize(14), style.TextColor(colMuted), style.Padding(16, 16))
 			return
 		}
 		if st.cam != nil {
-			ui.WebView(c, st.cam).Fill()
+			ui.WebView(st.cam).Style(style.Width(style.Fill), style.Height(style.Fill))
 		}
-		ui.Text(c, "把配置地址的二维码对准取景框").FontSize(13).TextColor(colMuted).Padding(10, 16)
+		ui.Text("把配置地址的二维码对准取景框").Style(style.FontSize(13), style.TextColor(colMuted), style.Padding(10, 16))
 	})
 }

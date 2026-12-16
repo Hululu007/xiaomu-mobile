@@ -18,7 +18,7 @@ type videoEngine interface {
 	SetVolume(float64)
 	Destroy()
 	OnState(func(videoplayer.State))
-	view(*ui.Context) ui.Element
+	view() ui.Element
 	resumeFrame(width, height int) []byte
 }
 
@@ -32,8 +32,8 @@ func openSystemVideo(win *mygo.Window, url string, autoplay bool) (*systemVideo,
 	return &systemVideo{player}, nil
 }
 
-func (v *systemVideo) view(c *ui.Context) ui.Element { return ui.WebView(c, v.Player) }
-func (v *systemVideo) resumeFrame(w, h int) []byte   { return captureResumeFrame(w, h) }
+func (v *systemVideo) view() ui.Element            { return ui.WebView(v.Player) }
+func (v *systemVideo) resumeFrame(w, h int) []byte { return captureResumeFrame(w, h) }
 
 type mpvVideo struct {
 	*mpv.Player
@@ -93,8 +93,35 @@ func mpvState(s mpv.Snapshot) videoplayer.State {
 	return st
 }
 
+func (v *mpvVideo) view() ui.Element {
+	video := mpv.View(v.Player)
+	if runtime.GOOS == "android" {
+		watchAndroidSurface(video, v.Player)
+	}
+	return video
+}
+
+// A paused SurfaceView can still hold the old buffer after rotation.
+// Once Android has applied the new layout, 0x0 asks libmpv to read the
+// native window size and redraw the same frame without seeking.
+func watchAndroidSurface(video ui.Element, player interface {
+	Snapshot() mpv.Snapshot
+	SetPropertyString(string, string) error
+}) {
+	c := ui.Current()
+	ui.Watch(video.Size().Get, func(size, _ ui.Size) {
+		if size.Width <= 0 || size.Height <= 0 || !player.Snapshot().Paused {
+			return
+		}
+		ui.OnCleanup(c.After(50*time.Millisecond, func() {
+			if player.Snapshot().Paused && !c.WindowHidden().Peek() {
+				_ = player.SetPropertyString("android-surface-size", "0x0")
+			}
+		}))
+	})
+}
+
 func (v *mpvVideo) OnState(fn func(videoplayer.State)) { v.onState = fn }
-func (v *mpvVideo) view(c *ui.Context) ui.Element      { return mpv.View(c, v.Player) }
 func (v *mpvVideo) Play()                              { _ = v.Player.Play() }
 func (v *mpvVideo) Pause()                             { _ = v.Player.Pause() }
 func (v *mpvVideo) Seek(pos time.Duration)             { _ = v.Player.Seek(pos) }

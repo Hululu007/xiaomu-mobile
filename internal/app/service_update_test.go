@@ -46,7 +46,21 @@ func updateTestService(t *testing.T, server *httptest.Server) *Service {
 }
 
 func TestCheckUpdateHasUpdate(t *testing.T) {
+	t.Run("APK only", func(t *testing.T) { checkUpdateHasUpdate(t, false) })
+	t.Run("APK and IPA", func(t *testing.T) { checkUpdateHasUpdate(t, true) })
+}
+
+func checkUpdateHasUpdate(t *testing.T, withIPA bool) {
+	t.Helper()
 	latest := bumpVersion(Version)
+	assets := []map[string]any{
+		{"name": "xiaomu-" + latest + ".ipa", "browser_download_url": "https://example.com/dl/xiaomu-" + latest + ".ipa"},
+		{"name": "xiaomu-" + latest + ".apk", "browser_download_url": "https://example.com/dl/xiaomu-" + latest + ".apk"},
+		{"name": "SHA256SUMS", "browser_download_url": "https://example.com/dl/SHA256SUMS"},
+	}
+	if !withIPA {
+		assets = assets[1:]
+	}
 	var headers http.Header
 	server := releaseServer(t, http.StatusOK, []map[string]any{{"tag_name": "v" + Version}, {
 		"tag_name": "v" + bumpVersion(latest), "draft": true,
@@ -56,10 +70,7 @@ func TestCheckUpdateHasUpdate(t *testing.T) {
 		"name":       "小幕 v" + latest,
 		"body":       "修了几个问题。",
 		"html_url":   "https://example.com/releases/v" + latest,
-		"assets": []map[string]any{
-			{"name": "xiaomu-" + latest + ".apk", "browser_download_url": "https://example.com/dl/xiaomu-" + latest + ".apk"},
-			{"name": "SHA256SUMS", "browser_download_url": "https://example.com/dl/SHA256SUMS"},
-		},
+		"assets":     assets,
 	}}, &headers)
 	s := updateTestService(t, server)
 
@@ -103,8 +114,33 @@ func TestCheckUpdateNoAPKAssetFallsBackToReleasePage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !info.HasUpdate || info.DownloadURL != info.ReleaseURL {
+	if !info.HasUpdate || info.HasPackage || info.DownloadURL != info.ReleaseURL {
 		t.Fatalf("info = %+v, want HasUpdate with DownloadURL = release page", info)
+	}
+}
+
+func TestAvailableUpdateByPlatform(t *testing.T) {
+	var releases []ghRelease
+	if err := json.Unmarshal([]byte(`[
+		{"tag_name":"v99.3.0","assets":[{"name":"xiaomu.ipa","browser_download_url":""}]},
+		{"tag_name":"v99.2.0","html_url":"https://example.com/new","assets":[
+			{"name":"xiaomu.APK","browser_download_url":"https://example.com/new.apk"}]},
+		{"tag_name":"v99.1.0","html_url":"https://example.com/both","assets":[
+			{"name":"xiaomu.apk","browser_download_url":"https://example.com/both.apk"},
+			{"name":"xiaomu.ipa","browser_download_url":"https://example.com/both.ipa"}]}
+	]`), &releases); err != nil {
+		t.Fatal(err)
+	}
+	android := availableUpdate(releases, "android")
+	if !android.HasPackage || android.LatestVersion != "99.2.0" || android.DownloadURL != "https://example.com/new.apk" {
+		t.Fatalf("expected newest Android package, got %+v", android)
+	}
+	ios := availableUpdate(releases, "ios")
+	if !ios.HasPackage || ios.LatestVersion != "99.1.0" || ios.ReleaseURL != "https://example.com/both" {
+		t.Fatalf("expected newest release containing an IPA, got %+v", ios)
+	}
+	if info := availableUpdate(releases[:2], "ios"); info.HasPackage {
+		t.Fatalf("APK or missing download URL should not advertise an IPA: %+v", info)
 	}
 }
 

@@ -78,12 +78,14 @@ func TestSearchDistinguishesEmptyResultsAndFailedSources(t *testing.T) {
 		t.Fatal("a completed empty search should offer the right next step and show only working controls")
 	}
 	s.search.groups = append(s.search.groups, searchGroup{Site: "源二", Failure: "这个源响应超时", Timeout: true})
+	s.refresh()
 	tt.Frame()
 	if !tt.HasText("已响应的片源没搜到结果，其余片源搜索失败") || !tt.HasText("重试搜索") || !tt.HasText("2 个源搜完 · 1 个超时") {
 		t.Fatal("a timeout should appear as an incomplete search with a retry action")
 	}
 	s.search.groups[0].Videos = []searchVideo{{Title: "示例影片"}}
 	s.search.resultGroupCount = -1
+	s.refresh()
 	tt.Frame()
 	if !tt.HasText("示例影片") || !tt.HasText("部分片源搜索失败") {
 		t.Fatal("a successful result should stay visible when another source times out")
@@ -98,6 +100,7 @@ func TestMissingResumeSourceOffersTitleSearch(t *testing.T) {
 		t.Fatal("a record without source information should offer a search for that specific title")
 	}
 	s.search.open = true
+	s.refresh()
 	tt.Frame()
 	if !tt.HasText("搜索同名影片") {
 		t.Fatal("the fallback should also be visible when continuing from the search page")

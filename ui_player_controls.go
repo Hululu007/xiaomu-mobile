@@ -118,8 +118,6 @@ func (s *shell) setPlaybackInactive(inactive bool) {
 		if p.player != nil {
 			s.loadPlaybackLevels(p)
 		}
-		if s.win != nil {
-			s.win.Invalidate()
-		}
 	}
+	s.refresh()
 }

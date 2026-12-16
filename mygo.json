@@ -11,6 +11,9 @@
   ],
   "version": "0.1.5",
   "icon": "resources/icon.png",
+  "ios": {
+    "distribution": "unsigned"
+  },
   "android": {
     "splash": "#0b1530",
     "abis": [

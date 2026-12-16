@@ -9,6 +9,7 @@ import (
 	"image/color"
 
 	"github.com/egoist/mygo/plugins/glass"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -16,48 +17,49 @@ const appBackground = "#0b1530"
 
 // Palette (prototype :root + desktop darkBackdrop, verbatim values).
 var (
-	colBG          = ui.Hex(appBackground)
-	colText        = ui.Hex("#f4f6fb")
-	colMuted       = ui.RGBA(206, 212, 228, 0.74)
-	colFaint       = ui.RGBA(168, 176, 198, 0.56)
-	colAccent      = ui.Hex("#FF5A40") // rgb(255,90,64)
-	colAccentLt    = ui.RGB(255, 174, 154)
-	colAccentSft   = ui.RGBA(255, 90, 64, 0.18)
-	colAccentBrd   = ui.RGBA(255, 90, 64, 0.45) // .chip.on / .ep.on border
-	colGold        = ui.RGB(252, 206, 98)
-	colOK          = ui.Hex("#3ecf8e")
-	colLine        = ui.RGBA(255, 255, 255, 0.09)
-	colLineSoft    = ui.RGBA(255, 255, 255, 0.07) // --flat-brd, row dividers
-	colOptLine     = ui.RGBA(255, 255, 255, 0.10) // .opt border-bottom
-	colFlat        = ui.Hex("#141a2e")
-	colFlat2       = ui.Hex("#1a2138")
-	colPlaceholder = ui.Hex("#1a2138")
+	colBG          = s.Hex(appBackground)
+	colText        = s.Hex("#f4f6fb")
+	colMuted       = s.RGBA(206, 212, 228, 0.74)
+	colFaint       = s.RGBA(168, 176, 198, 0.56)
+	colAccent      = s.Hex("#FF5A40") // rgb(255,90,64)
+	colAccentLt    = s.RGB(255, 174, 154)
+	colAccentSft   = s.RGBA(255, 90, 64, 0.18)
+	colAccentBrd   = s.RGBA(255, 90, 64, 0.45) // .chip.on / .ep.on border
+	colGold        = s.RGB(252, 206, 98)
+	colOK          = s.Hex("#3ecf8e")
+	colLine        = s.RGBA(255, 255, 255, 0.09)
+	colLineSoft    = s.RGBA(255, 255, 255, 0.07) // --flat-brd, row dividers
+	colOptLine     = s.RGBA(255, 255, 255, 0.10) // .opt border-bottom
+	colFlat        = s.Hex("#141a2e")
+	colFlat2       = s.Hex("#1a2138")
+	colPlaceholder = s.Hex("#1a2138")
 
 	// Floating-control tints (prototype --glass-*).
-	colGlassPanel  = ui.RGBA(13, 17, 28, 0.84)
-	colGlassSearch = ui.RGBA(9, 14, 28, 0.62)
-	colGlassBorder = ui.RGBA(255, 255, 255, 0.13)
-	colGlassBrd12  = ui.RGBA(255, 255, 255, 0.12) // --glass-brd (tabbar)
-	colGlassHi     = ui.RGBA(255, 255, 255, 0.38) // --glass-hi top inset
+	colGlassPanel  = s.RGBA(13, 17, 28, 0.84)
+	colGlassSearch = s.RGBA(9, 14, 28, 0.62)
+	colGlassBorder = s.RGBA(255, 255, 255, 0.13)
+	colGlassBrd12  = s.RGBA(255, 255, 255, 0.12) // --glass-brd (tabbar)
+	colGlassHi     = s.RGBA(255, 255, 255, 0.38) // --glass-hi top inset
 
 	// Sheet / mask / detail-header tints (prototype .sheet/.mask/.dhead).
-	colMask      = ui.RGBA(4, 4, 12, 0.38)
-	colSheetTop  = ui.RGB(24, 30, 48)
-	colSheetBot  = ui.RGB(13, 17, 28)
-	colSheetBrd  = ui.RGBA(255, 255, 255, 0.16)
-	colHandle    = ui.RGBA(255, 255, 255, 0.50)
-	colBackBtnBG = ui.RGBA(10, 14, 26, 0.42)
-	colBackBtnBd = ui.RGBA(255, 255, 255, 0.16)
-	colTextSh    = ui.RGBA(0, 0, 0, 0.40)
+	colMask      = s.RGBA(4, 4, 12, 0.38)
+	colSheetTop  = s.RGB(24, 30, 48)
+	colSheetBot  = s.RGB(13, 17, 28)
+	colSheetBrd  = s.RGBA(255, 255, 255, 0.16)
+	colHandle    = s.RGBA(255, 255, 255, 0.50)
+	colBackBtnBG = s.RGBA(10, 14, 26, 0.42)
+	colBackBtnBd = s.RGBA(255, 255, 255, 0.16)
+	colTextSh    = s.RGBA(0, 0, 0, 0.40)
 
 	// Player bar gradients.
-	colVideoBG       = ui.RGB(0, 0, 0)
-	colPlayerControl = ui.RGBA(13, 17, 28, 0.45)
-	colBarShade      = ui.RGBA(0, 0, 0, 0.45)
-	colBarShade2     = ui.RGBA(0, 0, 0, 0.50)
+	colVideoBG       = s.RGB(0, 0, 0)
+	colPlayerControl = s.RGBA(13, 17, 28, 0.45)
+	colBarShade      = s.RGBA(0, 0, 0, 0.45)
+	colBarShade2     = s.RGBA(0, 0, 0, 0.50)
 )
 
-func floatingChrome(c *ui.Context) (bg, border ui.Color) {
+func floatingChrome() (bg, border s.Color) {
+	c := ui.Current()
 	prefs := c.Preferences()
 	bg, border = colGlassSearch, colGlassBorder
 	if prefs.ReduceTransparency {
@@ -69,11 +71,12 @@ func floatingChrome(c *ui.Context) (bg, border ui.Color) {
 	return bg, border
 }
 
-func liquidGlassChrome(c *ui.Context, e ui.Element) ui.Element {
-	bg, border := floatingChrome(c)
-	e = e.Border(1, border)
+func liquidGlassChrome(e ui.Element) ui.Element {
+	c := ui.Current()
+	bg, border := floatingChrome()
+	e = e.Style(s.BorderWidth(1), s.BorderColor(border))
 	if c.Preferences().ReduceTransparency {
-		return e.Background(bg)
+		return e.Style(s.Background(bg))
 	}
 	return e.Material(glass.Glass{})
 }
@@ -88,10 +91,10 @@ var sheetGradient = ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
 var (
 	topBarGradient = ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
 		{Color: colBarShade, At: 0},
-		{Color: ui.Transparent, At: 1},
+		{Color: s.Transparent, At: 1},
 	}}
 	botBarGradient = ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
-		{Color: ui.Transparent, At: 0},
+		{Color: s.Transparent, At: 0},
 		{Color: colBarShade2, At: 1},
 	}}
 )
@@ -100,13 +103,13 @@ var (
 // frame can use a texture instead of evaluating the stops for every pixel.
 var backdropStops = [...]ui.GradientStop{
 	{Color: colBG, At: 0},
-	{Color: ui.Hex("#1e2846"), At: 0.42},
-	{Color: ui.Hex("#4d3047"), At: 0.76},
-	{Color: ui.Hex("#1b1422"), At: 1},
+	{Color: s.Hex("#1e2846"), At: 0.42},
+	{Color: s.Hex("#4d3047"), At: 0.76},
+	{Color: s.Hex("#1b1422"), At: 1},
 }
 
 // backdropColor is the page gradient at at, 0 at the top and 1 at the bottom.
-func backdropColor(at float32) ui.Color {
+func backdropColor(at float32) s.Color {
 	if at <= 0 {
 		return backdropStops[0].Color
 	}
@@ -139,7 +142,7 @@ func drawBackdrop(p *ui.Painter, r ui.Rect) {
 // desktop's appDarkTheme: DarkTheme + brand accent, with the
 // prototype's text/surface colors so ui/mobile bars (BottomBar reads
 // theme Surface/Accent/TextMuted) match the prototype.
-func appTheme(c *ui.Context) *ui.Theme {
+func appTheme() *ui.Theme {
 	th := ui.DarkTheme()
 	th.Background = colBG
 	th.Surface = colGlassPanel
@@ -149,13 +152,10 @@ func appTheme(c *ui.Context) *ui.Theme {
 	th.Text = colText
 	th.TextMuted = colMuted
 	th.Accent = colAccent
-	th.AccentHover = ui.RGB(255, 106, 80)
+	th.AccentHover = s.RGB(255, 106, 80)
 	th.AccentPressed = colAccent
-	th.AccentText = ui.RGB(255, 255, 255)
+	th.AccentText = s.RGB(255, 255, 255)
 	th.InactiveAccent = colAccent
 	th.Success = colOK
-	if c != nil {
-		th = th.WithPreferences(c.Preferences())
-	}
 	return th
 }

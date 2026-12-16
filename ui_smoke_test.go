@@ -5,6 +5,7 @@ package main
 
 import (
 	"image/color"
+	"runtime"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -89,7 +90,11 @@ func TestRenderSettingsSheets(t *testing.T) {
 		render(t, s, "")
 	}
 	s.settings.sheet = setSheetUpdate
-	render(t, s, "去下载")
+	if runtime.GOOS == "ios" {
+		render(t, s, "查看发布页")
+	} else {
+		render(t, s, "去下载")
+	}
 	s.settings.sheet = setSheetNone
 	s.settings.panOpen = true
 	render(t, s, "网盘账号")

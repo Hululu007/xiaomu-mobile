@@ -18,6 +18,20 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/store"
 )
 
+func TestExternalUpdateURL(t *testing.T) {
+	// Both an APK-only release and one with an IPA yield these same two URLs.
+	info := &app.UpdateInfo{
+		ReleaseURL:  "https://example.com/releases/v9.9.9",
+		DownloadURL: "https://example.com/dl/xiaomu-9.9.9.apk",
+	}
+	if got := externalUpdateURL(info, "ios"); got != info.ReleaseURL {
+		t.Fatalf("iOS opened %q, want release page", got)
+	}
+	if got := externalUpdateURL(info, "android"); got != info.DownloadURL {
+		t.Fatalf("Android opened %q, want APK", got)
+	}
+}
+
 func TestCancelledDownloadCannotFinishItsRetry(t *testing.T) {
 	s := &shell{}
 	old, cancel := context.WithCancel(t.Context())
@@ -114,7 +128,7 @@ func TestPlaybackStaysPausedWhenAppReturns(t *testing.T) {
 		t.Fatal("returning to the app should leave playback paused")
 	}
 	p.vp.Position = 0 // a late report from the interrupted player
-	if p.canRecordPosition() || p.startPos != 19 || !s.controlsVisible(p) {
+	if p.canRecordPosition() || p.startPos != 19 || !p.controlsVisible(time.Now()) {
 		t.Fatal("returning should expose Play and keep the pre-lock position despite a stale player report")
 	}
 	p.seekPlayback(&picturePlaybackLog{}, 27*time.Second)

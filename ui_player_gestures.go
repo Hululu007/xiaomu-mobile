@@ -6,6 +6,7 @@ import (
 	"math"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -22,35 +23,6 @@ const (
 type pictureTap struct {
 	at   time.Time
 	x, y float32
-}
-
-// Wait for the second release before revealing controls that could intercept it.
-func (t *pictureTap) update(c *ui.Context, area ui.Element, handled bool) (single, double bool) {
-	clicked := area.Clicked()
-	if handled {
-		*t = pictureTap{}
-		return false, false
-	}
-	now := c.Now()
-	if clicked {
-		x, y, _ := area.PointerPosition()
-		if !t.at.IsZero() && now.Sub(t.at) <= pictureTapDelay &&
-			math.Hypot(float64(x-t.x), float64(y-t.y)) <= pictureTapSpacing {
-			*t = pictureTap{}
-			return false, true
-		}
-		single = !t.at.IsZero()
-		*t = pictureTap{at: now, x: x, y: y}
-	}
-	if !t.at.IsZero() {
-		if wait := t.at.Add(pictureTapDelay).Sub(now); wait > 0 {
-			c.After(wait)
-		} else {
-			*t = pictureTap{}
-			single = true
-		}
-	}
-	return single, false
 }
 
 type pictureGestureMode uint8
@@ -102,25 +74,119 @@ func (p *playerState) effectivePlaybackRate() float64 {
 	return p.rate
 }
 
-// handlePictureGesture reports whether the gesture took the picture tap.
-func (p *playerState) handlePictureGesture(c *ui.Context, area ui.Element, width, height float32, engine picturePlayback, applyLevel func(pictureGestureMode, float64)) bool {
+// Keep the pointer target mounted through the press. Only the preview
+// and controls follow the gesture, so a redraw cannot swallow the release.
+func (p *playerState) bindPictureGesture(area ui.Element, width, height float32, engine picturePlayback, applyLevel func(pictureGestureMode, float64), single, double func()) ui.Reader[pictureGesture] {
+	c := ui.Current()
+	feedback := ui.NewSignal(pictureGesture{})
+	var origin ui.Point
+	var stopHold, stopTap func()
+	cancelHold := func() {
+		if stopHold != nil {
+			stopHold()
+			stopHold = nil
+		}
+	}
+	cancelTap := func() {
+		if stopTap != nil {
+			stopTap()
+			stopTap = nil
+		}
+		p.pictureTap = pictureTap{}
+	}
+	ui.OnCleanup(func() {
+		cancelHold()
+		cancelTap()
+		if !p.pictureInput.started.IsZero() {
+			p.finishPictureGesture(c.Now(), engine, false)
+		}
+	})
+	// Delay a single tap until a second release can no longer double-tap.
+	tap := func(x, y float32) {
+		if double == nil {
+			single()
+			return
+		}
+		last := p.pictureTap
+		cancelTap()
+		now := c.Now()
+		if !last.at.IsZero() {
+			if now.Sub(last.at) <= pictureTapDelay && math.Hypot(float64(x-last.x), float64(y-last.y)) <= pictureTapSpacing {
+				double()
+				return
+			}
+			single()
+		}
+		p.pictureTap = pictureTap{at: now, x: x, y: y}
+		stopTap = c.After(pictureTapDelay, func() {
+			if !p.pictureTap.at.IsZero() {
+				p.pictureTap = pictureTap{}
+				if p.pictureInput.mode == picturePending {
+					single()
+				}
+			}
+		})
+	}
+	var update func()
+	update = func() {
+		cancelHold()
+		if p.pictureInput.started.IsZero() {
+			return
+		}
+		delay := p.movePictureGesture(c.Now(), width, height, engine, applyLevel)
+		if p.pictureInput.showing() {
+			feedback.Set(p.pictureInput)
+		}
+		if delay > 0 {
+			stopHold = c.After(delay, update)
+		}
+	}
+	area.OnPointer(func(e ui.PointerEvent) {
+		if e.Button != 0 {
+			return
+		}
+		g := &p.pictureInput
+		switch e.Kind {
+		case ui.PointerPress:
+			if !p.pictureGesturesAvailable() || width <= 0 {
+				return
+			}
+			origin = ui.Point{X: e.X, Y: e.Y}
+			now := c.Now()
+			*g = pictureGesture{started: now, right: e.X >= width/2, from: p.playbackTarget(p.estimatedMediaPosition(now))}
+			update()
+		case ui.PointerMove, ui.PointerRelease, ui.PointerCancel:
+			if g.started.IsZero() {
+				return
+			}
+			if e.Kind != ui.PointerCancel {
+				g.x, g.y = e.X-origin.X, e.Y-origin.Y
+				update()
+			}
+			if e.Kind == ui.PointerMove {
+				return
+			}
+			cancelHold()
+			released := e.Kind == ui.PointerRelease
+			// A system cancellation can send a final move to (0,0).
+			// Discard a pending tap only after a completed drag.
+			clicked := released && g.mode == picturePending
+			if released && !clicked {
+				cancelTap()
+			}
+			p.finishPictureGesture(c.Now(), engine, released)
+			feedback.Set(pictureGesture{})
+			if clicked {
+				tap(e.X, e.Y)
+			}
+		}
+	})
+	return feedback
+}
+
+// movePictureGesture returns the delay to the next hold or rewind tick.
+func (p *playerState) movePictureGesture(now time.Time, width, height float32, engine picturePlayback, applyLevel func(pictureGestureMode, float64)) time.Duration {
 	g := &p.pictureInput
-	now := c.Now()
-	dx, dy, held := area.Dragged()
-	if area.PressCanceled() || !held {
-		handled := g.mode != picturePending
-		// MyGo touch cancellation can clear the press without a DragEnded event.
-		// Commit the preview only when the toolkit reports a completed drag.
-		_, _, released := area.DragEnded()
-		p.finishPictureGesture(now, engine, released)
-		return handled
-	}
-	if g.started.IsZero() {
-		x, _, _ := area.PointerPosition()
-		*g = pictureGesture{started: now, right: x-dx >= width/2, from: p.playbackTarget(p.estimatedMediaPosition(now))}
-	}
-	g.x += dx
-	g.y += dy
 	if g.mode == picturePending {
 		if x, y := math.Abs(float64(g.x)), math.Abs(float64(g.y)); max(x, y) >= pictureDragThreshold {
 			g.mode = pictureIgnored
@@ -138,7 +204,7 @@ func (p *playerState) handlePictureGesture(c *ui.Context, area ui.Element, width
 			}
 		} else if p.canSeekPicture() && p.vp.Playing && !p.vp.Ended {
 			if wait := pictureHoldDelay - now.Sub(g.started); wait > 0 {
-				c.After(wait)
+				return wait
 			} else if g.right {
 				p.reanchorPlayback(now)
 				g.mode = pictureFastForward
@@ -174,10 +240,10 @@ func (p *playerState) handlePictureGesture(c *ui.Context, area ui.Element, width
 			g.next = now.Add(pictureRewindTick)
 		}
 		if g.target > 0 {
-			c.After(g.next.Sub(now))
+			return g.next.Sub(now)
 		}
 	}
-	return g.mode != picturePending
+	return 0
 }
 
 func (p *playerState) finishPictureGesture(now time.Time, engine picturePlayback, commit bool) {
@@ -224,10 +290,10 @@ func (p *playerState) seekPlayback(engine picturePlayback, pos time.Duration) {
 	engine.Seek(pos)
 }
 
-func (p *playerState) showPictureGesture(c *ui.Context) {
+func (p *playerState) showPictureGesture() {
 	g := p.pictureInput
 	if g.mode == pictureBrightness || g.mode == pictureVolume {
-		showPictureLevel(c, g)
+		showPictureLevel(g)
 		return
 	}
 	var label string
@@ -240,9 +306,8 @@ func (p *playerState) showPictureGesture(c *ui.Context) {
 	case pictureRewind:
 		label = "2× 快退 · " + formatClock(g.target)
 	}
-	stageCenter(c).Children(func() {
-		ui.Text(c, label).FontSize(14).Bold().TextColor(colText).
-			Padding(8, 14).Radius(999).Background(ui.RGBA(13, 17, 28, 0.8)).PassThrough()
+	stageCenter().Children(func() {
+		ui.Text(label).Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(colText), s.Padding(8, 14), s.Radius(999), s.Background(s.RGBA(13, 17, 28, 0.8))).PassThrough(true)
 	})
 }
 
@@ -269,33 +334,31 @@ var (
 	pictureMutedIcon        = ui.MustParseSVG(pictureMutedSVG)
 )
 
-func showPictureLevel(c *ui.Context, g pictureGesture) {
+func showPictureLevel(g pictureGesture) {
 	level := float32(g.level)
 	icon, label := pictureSunIcon, "亮度"
-	fill := ui.Hex("#cf9050").Mix(ui.Hex("#ffe9a4"), level)
+	fill := s.Hex("#cf9050").Mix(s.Hex("#ffe9a4"), level)
 	if g.mode == pictureBrightness {
 		if level < 0.45 {
 			icon = pictureLowSunIcon
 		}
 	} else {
 		icon, label = pictureSpeakerIcon, "音量"
-		fill = ui.Hex("#81bfff").Mix(ui.Hex("#b6a0ff"), level)
+		fill = s.Hex("#81bfff").Mix(s.Hex("#b6a0ff"), level)
 		if level == 0 {
 			icon = pictureMutedIcon
-			fill = ui.Hex("#b7bfd1")
+			fill = s.Hex("#b7bfd1")
 		} else if level < 0.55 {
 			icon = pictureQuietSpeakerIcon
 		}
 	}
 	const trackWidth float32 = 108
-	stageCenter(c).Children(func() {
-		ui.Row(c).Height(44).Padding(0, 14).Gap(10).AlignItems(ui.Center).Radius(22).
-			Background(colPlayerControl).Label(label).PassThrough().Children(func() {
-			ui.Icon(c, icon).Size(20, 20).TextColor(colText).PassThrough()
-			ui.Box(c).Size(trackWidth, 5).Radius(2.5).Background(ui.RGBA(255, 255, 255, 0.28)).Clip().PassThrough().Children(func() {
+	stageCenter().Children(func() {
+		ui.Row().Style(s.Height(44), s.Padding(0, 14), s.Gap(10), s.Align(s.Center), s.Radius(22), s.Background(colPlayerControl)).Label(label).PassThrough(true).Children(func() {
+			ui.Icon(icon).Style(s.Width(20), s.Height(20), s.TextColor(colText)).PassThrough(true)
+			ui.Box().Style(s.Width(trackWidth), s.Height(5), s.Radius(2.5), s.Background(s.RGBA(255, 255, 255, 0.28)), s.Overflow(s.Clip)).PassThrough(true).Children(func() {
 				if level > 0 {
-					ui.Box(c).Absolute().Left(0).Top(0).Bottom(0).Width(trackWidth * level).
-						Radius(2.5).Background(fill).PassThrough()
+					ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Bottom(0), s.Width(trackWidth*level), s.Radius(2.5), s.Background(fill)).PassThrough(true)
 				}
 			})
 		})

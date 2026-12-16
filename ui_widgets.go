@@ -7,149 +7,153 @@ package main
 import (
 	"math"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // chip is the prototype .chip: flat pill, accent-soft when on.
-// The caller handles the tap via the returned element's Clicked().
-func chip(c *ui.Context, label string, on bool) ui.Element {
+// The caller handles the tap via the returned element's OnClick.
+func chip(label string, on bool) ui.Element {
 	bg, fg, brd := colFlat, colText, colLine
 	if on {
 		bg, fg, brd = colAccentSft, colAccentLt, colAccentBrd
 	}
 	// The frame carries the height. A Text given that height keeps its
 	// glyphs on the top line and leaves the rest of the stroke empty.
-	row := ui.Row(c).AlignItems(ui.Center).Justify(ui.Center).Background(bg).
-		Border(1, brd).Radius(999).Padding(5, 12).MaxWidthPercent(100).Shrink(0)
+	row := ui.Row().Style(style.Align(style.Center), style.Justify(style.Center), style.Background(bg), style.BorderWidth(1), style.BorderColor(brd), style.Radius(999), style.Padding(5, 12), style.MaxWidth(style.Percent(100)), style.NoShrink(true))
 	row.Children(func() {
-		ui.Text(c, label).FontSize(12).TextColor(fg).SingleLine().MaxLines(1)
+		ui.Text(label).Style(style.FontSize(12), style.TextColor(fg), style.SingleLine(true), style.MaxLines(1))
 	})
 	return row
 }
 
-// pageScroll takes the space left by the page header or other fixed controls.
-func pageScroll(c *ui.Context) ui.Element {
-	return ui.Scroll(c).FillWidth().Grow(1).Basis(0).MinHeight(0)
+// Live channels and search results both include synthetic headers and
+// footers. Only materialize visible rows of the current snapshot.
+func indexedList(count int, row func(int)) *ui.ListElement[int, int] {
+	indices := make([]int, count)
+	for i := range indices {
+		indices[i] = i
+	}
+	return ui.List(indices, func(i int) int { return i }, func(i int, _ ui.ListRow) { row(i) }).Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.MinHeight(0))
 }
 
-func backControl(c *ui.Context, label string) ui.Element {
-	return ui.Text(c, "‹").FontSize(24).TextColor(colText).TextAlign(ui.Center).
-		Size(40, 40).Padding(4, 0).Shrink(0).Background(colBackBtnBG).
-		Border(1, colBackBtnBd).Radius(20).Role(ui.RoleButton).Label(label)
+// pageScroll takes the space left by the page header or other fixed controls.
+func pageScroll() ui.Element {
+	return ui.ScrollView().Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.MinHeight(0))
+}
+
+func backControl(label string) ui.Element {
+	return ui.Text("‹").Style(style.FontSize(24), style.TextColor(colText), style.TextAlign(style.Center), style.Width(40), style.Height(40), style.Padding(4, 0), style.NoShrink(true), style.Background(colBackBtnBG), style.BorderWidth(1), style.BorderColor(colBackBtnBd), style.Radius(20)).Role(ui.RoleButton).Label(label)
 }
 
 // optRow is the prototype .opt: a full-width option line with a
 // bottom divider and an accent ✓ shown when selected. right is an
 // optional muted note before the check ("" = none).
-func optRow(c *ui.Context, label, right string, on bool) ui.Element {
-	row := ui.Row(c).FillWidth().Padding(13, 4).Gap(8).AlignItems(ui.Center).
-		BorderWidth(0, 0, 1, 0).BorderColor(colOptLine)
+func optRow(label, right string, on bool) ui.Element {
+	row := ui.Row().Style(style.Width(style.Fill), style.Padding(13, 4), style.Gap(8), style.Align(style.Center), style.BorderColor(colOptLine), style.BorderWidth(0, 0, 1, 0))
 	row.Children(func() {
-		ui.Text(c, label).FontSize(15).TextColor(colText).Grow(1).Basis(0).SingleLine().MaxLines(1)
+		ui.Text(label).Style(style.FontSize(15), style.TextColor(colText), style.Grow(1), style.Basis(0), style.SingleLine(true), style.MaxLines(1))
 		if right != "" {
-			ui.Text(c, right).FontSize(12).TextColor(colMuted).Shrink(0)
+			ui.Text(right).Style(style.FontSize(12), style.TextColor(colMuted), style.NoShrink(true))
 		}
 		ck := colAccent
 		if !on {
-			ck = ui.Transparent
+			ck = style.Transparent
 		}
-		ui.Text(c, "✓").FontSize(15).TextColor(ck).Shrink(0)
+		ui.Text("✓").Style(style.FontSize(15), style.TextColor(ck), style.NoShrink(true))
 	})
 	return row
 }
 
 // divider is a 1px hairline (menu-card row separators, .mi border).
-func divider(c *ui.Context, col ui.Color) {
-	ui.Box(c).FillWidth().Height(1).Background(col)
+func divider(col style.Color) {
+	ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(col))
 }
 
 // sheetShell renders the prototype bottom sheet: dim mask, then a
 // gradient panel pinned to the bottom with 32px top corners, a
 // drag handle and a title row with ✕. body fills the scroll area.
 // Tapping the mask or ✕ calls onClose.
-func sheetShell(c *ui.Context, title string, onClose func(), body func()) {
-	mask := ui.Box(c).Absolute().Left(0).Right(0).Top(0).Bottom(0).Background(colMask)
-	if mask.Clicked() {
+func (s *shell) sheetShell(title string, onClose func(), body func()) {
+	mask := ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0), style.Bottom(0), style.Background(colMask))
+	mask.OnClick(s.action(func() {
 		onClose()
-	}
-	sheet := ui.Column(c).Absolute().Left(0).Right(0).Bottom(0).MaxHeightPercent(82).
-		LinearGradient(sheetGradient).Radius(32, 32, 0, 0).
-		BorderWidth(1, 0, 0, 0).BorderColor(colSheetBrd).
-		Padding(16, 16, 16, 16).Gap(10)
+	}))
+	sheet := ui.Column().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0), style.MaxHeight(style.Percent(82)), ui.GradientFill(sheetGradient), style.BorderColor(colSheetBrd), style.Padding(16, 16, 16, 16), style.Gap(10), style.BorderWidth(1, 0, 0, 0), style.Radius(32, 32, 0, 0))
 	sheet.Children(func() {
-		ui.Row(c).FillWidth().Shrink(0).Justify(ui.Center).Children(func() {
-			ui.Box(c).Width(40).Height(5).Radius(3).Background(colHandle)
+		ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Justify(style.Center)).Children(func() {
+			ui.Box().Style(style.Width(40), style.Height(5), style.Radius(3), style.Background(colHandle))
 		})
-		ui.Row(c).FillWidth().Shrink(0).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, title).FontSize(16).Bold().TextColor(colText).Grow(1).Basis(0)
-			if ui.Text(c, "✕").FontSize(18).TextColor(colMuted).Padding(2, 6).Clicked() {
+		ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Align(style.Center)).Children(func() {
+			ui.Text(title).Style(style.FontSize(16), style.FontWeight(style.Bold), style.TextColor(colText), style.Grow(1), style.Basis(0))
+			ui.Text("✕").Style(style.FontSize(18), style.TextColor(colMuted), style.Padding(2, 6)).OnClick(s.action(func() {
 				onClose()
-			}
+			}))
 		})
-		ui.Scroll(c).FillWidth().Shrink(1).MinHeight(0).Children(func() {
-			ui.Column(c).FillWidth().Gap(8).Children(body)
+		ui.ScrollView().Style(style.Width(style.Fill), style.Shrink(1), style.MinHeight(0)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(body)
 		})
 	})
 }
 
 // switchControl is the prototype .switch: 46×27 capsule, 21px white
-// knob, accent when on. Returns true when tapped (caller flips).
-func switchControl(c *ui.Context, on bool) bool {
-	bg := ui.RGBA(255, 255, 255, 0.12)
+// knob, accent when on. The caller handles the toggle.
+func switchControl(on bool) ui.Element {
+	bg := style.RGBA(255, 255, 255, 0.12)
 	if on {
 		bg = colAccent
 	}
-	track := ui.Box(c).Width(46).Height(27).Radius(999).Background(bg).
-		Border(1, ui.RGBA(255, 255, 255, 0.13)).Shrink(0)
+	track := ui.Box().Style(style.Width(46), style.Height(27), style.Radius(999), style.Background(bg), style.BorderWidth(1), style.BorderColor(style.RGBA(255, 255, 255, 0.13)), style.NoShrink(true))
 	track.Children(func() {
 		x := float32(2)
 		if on {
 			x = 21 // 2 + 19 travel (prototype translateX(19px))
 		}
-		ui.Box(c).Width(21).Height(21).Radius(999).Background(ui.RGB(255, 255, 255)).
-			Shadow(0, 2, 6, 0, ui.RGBA(0, 0, 0, 0.4)).
-			Absolute().Left(x).Top(2)
+		ui.Box().Style(style.Width(21), style.Height(21), style.Radius(999), style.Background(style.RGB(255, 255, 255)), style.Shadow(style.BoxShadow{X: 0, Y: 2, Blur: 6, Spread: 0, Color: style.RGBA(0, 0, 0, 0.4)}), style.Position(style.Absolute), style.Left(x), style.Top(2))
 	})
-	return track.Clicked()
+	return track
 }
 
 // switchOptRow is a .opt line whose right side is a switch (the
 // prototype settings sheet rows).
-func switchOptRow(c *ui.Context, label string, on *bool, save func(bool)) {
-	ui.Row(c).FillWidth().Padding(13, 4).Gap(8).AlignItems(ui.Center).
-		BorderWidth(0, 0, 1, 0).BorderColor(colOptLine).Children(func() {
-		ui.Text(c, label).FontSize(15).TextColor(colText).Grow(1).Basis(0)
-		if switchControl(c, *on) {
+func (s *shell) switchOptRow(label string, on *bool, save func(bool)) {
+	ui.Row().Style(style.Width(style.Fill), style.Padding(13, 4), style.Gap(8), style.Align(style.Center), style.BorderColor(colOptLine), style.BorderWidth(0, 0, 1, 0)).Children(func() {
+		ui.Text(label).Style(style.FontSize(15), style.TextColor(colText), style.Grow(1), style.Basis(0))
+		switchControl(*on).OnClick(s.action(func() {
 			*on = !*on
 			if save != nil {
 				save(*on)
 			}
-		}
+		}))
 	})
 }
 
 // fieldLabel is the prototype .field label (12px muted, above).
-func fieldLabel(c *ui.Context, label string) {
-	ui.Text(c, label).FontSize(12).TextColor(colMuted)
+func fieldLabel(label string) {
+	ui.Text(label).Style(style.FontSize(12), style.TextColor(colMuted))
 }
 
 // fieldInput styles a TextInput as the prototype .field input:
 // flat2 fill, line border, radius 14, padding 12, 15px.
-func fieldInput(c *ui.Context, value *string, placeholder string) ui.Element {
-	return ui.TextInput(c, value).Placeholder(placeholder).FontSize(15).
-		Background(colFlat2).Border(1, colLine).Radius(14).Padding(12, 12).FillWidth()
+func textInput(value *string) *ui.TextInputElement {
+	draft := ui.NewSignal(*value)
+	return ui.TextInput(draft).OnChange(func() { *value = draft.Peek() })
+}
+
+func fieldInput(value *string, placeholder string) *ui.TextInputElement {
+	in := textInput(value).Placeholder(placeholder)
+	in.Style(style.FontSize(15), style.Background(colFlat2), style.BorderWidth(1), style.BorderColor(colLine), style.Radius(14), style.Padding(12, 12), style.Width(style.Fill))
+	return in
 }
 
 // accentButton is the prototype .btn (full-width accent pill).
-func accentButton(c *ui.Context, label string) ui.Element {
-	return ui.Text(c, label).FontSize(15).Bold().TextColor(ui.RGB(255, 255, 255)).
-		Background(colAccent).Radius(999).Padding(13, 16).FillWidth().TextAlign(ui.Center)
+func accentButton(label string) ui.Element {
+	return ui.Text(label).Style(style.FontSize(15), style.FontWeight(style.Bold), style.TextColor(style.RGB(255, 255, 255)), style.Background(colAccent), style.Radius(999), style.Padding(13, 16), style.Width(style.Fill), style.TextAlign(style.Center))
 }
 
 // ghostButton is the prototype .btn.ghost (flat2 pill with border).
-func ghostButton(c *ui.Context, label string) ui.Element {
-	return ui.Text(c, label).FontSize(15).TextColor(colText).
-		Background(colFlat2).Border(1, colLine).Radius(999).Padding(13, 16).FillWidth().TextAlign(ui.Center)
+func ghostButton(label string) ui.Element {
+	return ui.Text(label).Style(style.FontSize(15), style.TextColor(colText), style.Background(colFlat2), style.BorderWidth(1), style.BorderColor(colLine), style.Radius(999), style.Padding(13, 16), style.Width(style.Fill), style.TextAlign(style.Center))
 }
 
 func toggleLabel(open bool) string {
@@ -159,33 +163,32 @@ func toggleLabel(open bool) string {
 	return "全部 ›"
 }
 
-func expandableChipStrip(c *ui.Context, open bool, height, padV float32, choices func()) {
+func expandableChipStrip(open bool, height, padV float32, choices func()) {
 	if open {
-		ui.Row(c).FillWidth().Wrap().Gap(8).Padding(padV, 16, 0, 16).Children(choices)
+		ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(8), style.Padding(padV, 16, 0, 16)).Children(choices)
 		return
 	}
-	row := ui.ScrollHorizontal(c).FillWidth().Gap(8).Padding(padV, 16)
+	row := ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Width(style.Fill), style.Gap(8), style.Padding(padV, 16))
 	if height > 0 {
-		row.Height(height)
+		row.Style(style.Height(height))
 	}
 	row.Children(choices)
 }
 
-func retryBlock(c *ui.Context, msg string, padV, padH float32, onRetry func()) {
-	ui.Column(c).Padding(padV, padH).Gap(10).Children(func() {
-		ui.Text(c, msg).FontSize(14).TextColor(colMuted)
-		if ui.Button(c, "重试").Clicked() {
+func (s *shell) retryBlock(msg string, padV, padH float32, onRetry func()) {
+	ui.Column().Style(style.Padding(padV, padH), style.Gap(10)).Children(func() {
+		ui.Text(msg).Style(style.FontSize(14), style.TextColor(colMuted))
+		ui.Button("重试").OnClick(s.action(func() {
 			onRetry()
-		}
+		}))
 	})
 }
 
-func noticeBanner(c *ui.Context, msg string, mTop, mBottom float32) {
+func noticeBanner(msg string, mTop, mBottom float32) {
 	if msg == "" {
 		return
 	}
-	ui.Text(c, msg).FontSize(13).TextColor(colAccentLt).
-		Background(colAccentSft).Radius(8).Padding(8, 12).Margin(mTop, 16, mBottom, 16)
+	ui.Text(msg).Style(style.FontSize(13), style.TextColor(colAccentLt), style.Background(colAccentSft), style.Radius(8), style.Padding(8, 12), style.Margin(mTop, 16, mBottom, 16))
 }
 
 type urlImportSheetOpts struct {
@@ -195,28 +198,29 @@ type urlImportSheetOpts struct {
 	onClose, onSubmit                        func()
 }
 
-func (s *shell) urlImportSheet(c *ui.Context, o urlImportSheetOpts) {
-	sheetShell(c, o.title, o.onClose, func() {
-		fieldLabel(c, o.label)
-		in := fieldInput(c, o.dst, o.placeholder)
+func (s *shell) urlImportSheet(o urlImportSheetOpts) {
+	s.sheetShell(o.title, o.onClose, func() {
+		fieldLabel(o.label)
+		in := fieldInput(o.dst, o.placeholder)
 		in.Keyboard(ui.KeyboardURL).ReturnKey(ui.ReturnGo)
-		if ghostButton(c, "📋 从剪贴板粘贴").Clicked() {
+		ghostButton("📋 从剪贴板粘贴").OnClick(s.action(func() {
 			s.pasteInto(o.dst)
-		}
-		if o.showScan && ghostButton(c, "📷 扫码导入").Clicked() {
-			s.openScan(o.scanLive)
+		}))
+		if o.showScan {
+			ghostButton("📷 扫码导入").OnClick(s.action(func() {
+				s.openScan(o.scanLive)
+			}))
 		}
 		btnLabel := "导入"
 		if o.busy {
 			btnLabel = "导入中…"
 		}
-		if accentButton(c, btnLabel).Clicked() || in.Submitted() {
-			o.onSubmit()
-		}
+		accentButton(btnLabel).OnClick(s.action(o.onSubmit))
+		in.OnSubmit(s.action(o.onSubmit))
 		if o.errText != "" {
-			ui.Text(c, o.errText).FontSize(13).TextColor(colAccentLt)
+			ui.Text(o.errText).Style(style.FontSize(13), style.TextColor(colAccentLt))
 		}
-		ui.Text(c, o.hint).FontSize(12).TextColor(colMuted)
+		ui.Text(o.hint).Style(style.FontSize(12), style.TextColor(colMuted))
 	})
 }
 
@@ -226,8 +230,8 @@ func (s *shell) urlImportSheet(c *ui.Context, o urlImportSheetOpts) {
 type iconDraw func(p *ui.Path, r ui.Rect)
 
 // iconBox renders a stroked icon at the given size/color.
-func iconBox(c *ui.Context, size float32, col ui.Color, draw iconDraw) {
-	ui.Box(c).Size(size, size).Shrink(0).Draw(func(paint *ui.Painter, r ui.Rect) {
+func iconBox(size float32, col style.Color, draw iconDraw) {
+	ui.Box().Style(style.Width(size), style.Height(size), style.NoShrink(true)).Draw(func(paint *ui.Painter, r ui.Rect) {
 		var path ui.Path
 		path.Cap(ui.RoundCap).Join(ui.RoundJoin)
 		draw(&path, r)
@@ -236,8 +240,8 @@ func iconBox(c *ui.Context, size float32, col ui.Color, draw iconDraw) {
 }
 
 // iconFill renders a filled icon at the given size/color.
-func iconFill(c *ui.Context, size float32, col ui.Color, draw iconDraw) {
-	ui.Box(c).Size(size, size).Shrink(0).Draw(func(paint *ui.Painter, r ui.Rect) {
+func iconFill(size float32, col style.Color, draw iconDraw) {
+	ui.Box().Style(style.Width(size), style.Height(size), style.NoShrink(true)).Draw(func(paint *ui.Painter, r ui.Rect) {
 		var path ui.Path
 		draw(&path, r)
 		paint.FillPath(&path, col)

@@ -5,7 +5,7 @@
 // placeholders. This loader fetches once per URL (browser UA +
 // same-origin Referer for anti-hotlink CDNs), decodes, keeps the
 // bitmap in memory, saves reusable originals on disk, and asks the
-// shell to redraw when the cover lands.
+// image to refresh when the cover lands.
 // Failures are logged once per URL.
 package main
 
@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/arixbit/xiaomu-mobile/internal/logging"
@@ -33,14 +34,15 @@ type posterEntry struct {
 }
 
 type posterCache struct {
-	mu       sync.Mutex
-	entries  map[string]*posterEntry
-	client   *http.Client
-	loads    chan struct{}
-	recent   list.List
-	bytes    int
-	pending  int
-	requests map[string]*posterRequest
+	mu        sync.Mutex
+	entries   map[string]*posterEntry
+	client    *http.Client
+	loads     chan struct{}
+	recent    list.List
+	bytes     int
+	pending   int
+	completed *ui.Signal[int] // only touched on the UI thread
+	requests  map[string]*posterRequest
 
 	diskDir string
 	diskMu  sync.Mutex
@@ -69,64 +71,102 @@ const (
 
 // posterImage renders the cover at rawURL, or a placeholder box while
 // it loads (or after it failed). maxSide bounds the decoded bitmap.
-func posterImage(c *ui.Context, rawURL string, maxSide int) ui.Element {
-	return cachedPosterImage(c, rawURL, rawURL, maxSide)
+func posterImage(rawURL string, maxSide int) *ui.ImageElement {
+	return cachedPosterImage(rawURL, rawURL, maxSide)
 }
 
 // Keep the hero's decode separate from thumbnails of the same URL.
-func largePosterImage(c *ui.Context, rawURL string) ui.Element {
-	return cachedPosterImage(c, rawURL, "detail:"+rawURL, 1080)
+func largePosterImage(rawURL string) *ui.ImageElement {
+	return cachedPosterImage(rawURL, "detail:"+rawURL, 1080)
 }
 
-func cachedPosterImage(c *ui.Context, rawURL, key string, maxSide int) ui.Element {
-	return posterImageWith(c, rawURL, key, maxSide, nil)
+func cachedPosterImage(rawURL, key string, maxSide int) *ui.ImageElement {
+	return posterImageWith(rawURL, key, maxSide, nil)
 }
 
 // load, when supplied, keeps authenticated artwork in the memory cache only.
-func posterImageWith(c *ui.Context, rawURL, key string, maxSide int, load func() (ui.ImageSource, error)) ui.Element {
-	return posterImageFit(c, rawURL, key, maxSide, ui.Cover, nil, load)
+func posterImageWith(rawURL, key string, maxSide int, load func() (ui.ImageSource, error)) *ui.ImageElement {
+	return posterImageFit(rawURL, key, maxSide, ui.Cover, nil, load)
 }
 
-func posterImageFit(c *ui.Context, rawURL, key string, maxSide int, fit ui.Fit, fallback ui.ImageSource, load func() (ui.ImageSource, error)) ui.Element {
+func posterImageFit(rawURL, key string, maxSide int, fit ui.Fit, fallback ui.ImageSource, load func() (ui.ImageSource, error)) *ui.ImageElement {
+	c := ui.Current()
+	cache := posters
+	// A memory-cache hit is available on the very first frame, before InView.
+	initial, done := cache.lookup(key, rawURL, load == nil, fallback)
+	src := ui.NewSignal[ui.ImageSource](initial)
+	picture := ui.Image(src).Fit(fit)
+	picture.Role(ui.RoleImage)
+	// Override the bitmap's intrinsic dimensions, including a nil image's
+	// zero height. The caller supplies a box or a width and aspect ratio.
+	picture.Style(s.Width(s.Auto), s.Height(s.Auto), s.Background(func() s.Color {
+		if src.Get() == nil {
+			return colPlaceholder
+		}
+		return s.Transparent
+	}))
 	if rawURL == "" {
-		if fallback != nil {
-			return ui.Image(c, fallback).Fit(fit).Role(ui.RoleImage)
-		}
-		return ui.Box(c).Background(colPlaceholder).Role(ui.RoleImage)
-	}
-	posters.mu.Lock()
-	entry := posters.entries[key]
-	var src ui.ImageSource
-	if entry != nil {
-		src = entry.src
-		if entry.recent != nil {
-			posters.recent.MoveToFront(entry.recent)
-		}
-	}
-	if src == nil && load == nil && key != rawURL {
-		if thumbnail := posters.entries[rawURL]; thumbnail != nil {
-			src = thumbnail.src
-		}
-	}
-	posters.mu.Unlock()
-	if src == nil {
-		src = fallback
+		return picture
 	}
 
-	var picture ui.Element
-	if src != nil {
-		picture = ui.Image(c, src).Fit(fit)
-	} else {
-		picture = ui.Box(c).Background(colPlaceholder)
+	shown := picture.InView(ui.InViewOptions{Margin: s.Pad(posterPrefetchMargin)})
+	if cache.completed == nil {
+		cache.completed = ui.NewSignal(0)
 	}
-	picture.Role(ui.RoleImage)
-	if entry == nil && picture.InViewMargin(posterPrefetchMargin) {
-		posters.start(rawURL, key, maxSide, c.Services(), load)
-	}
+	// Only unresolved covers follow download completions. Release offscreen
+	// bitmaps so long scrolling lists cannot bypass the cache's memory limit.
+	seen := false
+	ui.Watch(func() int {
+		if !shown.Get() {
+			return -1
+		}
+		if done {
+			return 0
+		}
+		return cache.completed.Get()
+	}, func(version, _ int) {
+		if version < 0 {
+			if seen {
+				src.Set(fallback)
+				done = false
+			}
+			return
+		}
+		seen = true
+		image, loaded := cache.lookup(key, rawURL, load == nil, fallback)
+		done = loaded
+		src.Set(image)
+		if !loaded {
+			cache.start(rawURL, key, maxSide, c, load)
+		}
+	})
 	return picture
 }
 
-func (p *posterCache) start(rawURL, key string, maxSide int, window ui.Services, load func() (ui.ImageSource, error)) {
+func (p *posterCache) lookup(key, rawURL string, thumbnail bool, fallback ui.ImageSource) (ui.ImageSource, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	entry := p.entries[key]
+	if entry != nil {
+		if entry.recent != nil {
+			p.recent.MoveToFront(entry.recent)
+		}
+		if entry.src != nil {
+			return entry.src, true
+		}
+		if entry.recent != nil {
+			return fallback, true
+		}
+	}
+	if thumbnail && key != rawURL {
+		if thumb := p.entries[rawURL]; thumb != nil && thumb.src != nil {
+			return thumb.src, false
+		}
+	}
+	return fallback, false
+}
+
+func (p *posterCache) start(rawURL, key string, maxSide int, window *ui.Context, load func() (ui.ImageSource, error)) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.entries[key] == nil && p.pending < posterMaxPending {
@@ -136,7 +176,7 @@ func (p *posterCache) start(rawURL, key string, maxSide int, window ui.Services,
 	}
 }
 
-func (p *posterCache) fetch(rawURL, key string, maxSide int, window ui.Services, load func() (ui.ImageSource, error)) {
+func (p *posterCache) fetch(rawURL, key string, maxSide int, window *ui.Context, load func() (ui.ImageSource, error)) {
 	// Bound both downloads and decoding so a new grid cannot start them all at once.
 	p.loads <- struct{}{}
 	var src ui.ImageSource
@@ -144,7 +184,9 @@ func (p *posterCache) fetch(rawURL, key string, maxSide int, window ui.Services,
 	defer func() {
 		<-p.loads
 		p.finish(key, src)
-		window.Invalidate()
+		if window != nil {
+			window.Post(func() { p.completed.Set(p.completed.Peek() + 1) })
+		}
 	}()
 	if load == nil {
 		src, err = p.download(rawURL, maxSide)

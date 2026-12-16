@@ -16,10 +16,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
@@ -34,7 +35,6 @@ import (
 const appVersion = app.Version
 
 const (
-	aboutMessage      = "小幕只是播放器，不提供任何内容"
 	disclaimerText    = "小幕只是播放器。它不提供、不收录、不分发任何影视内容。\n配置和规则由使用者自己提供，使用后果也由使用者自己承担。"
 	disclaimerPrivacy = "本软件完全开源、免费使用；\n小幕不收集数据。登录或播放时会连接你选择的服务器。"
 )
@@ -90,11 +90,12 @@ type settingsState struct {
 	quality        int
 	autoNext       bool
 
-	aboutUntil time.Time
-	notice     string
+	aboutOpen bool
+	notice    string
 
 	checkingUpdate bool
-	update         *app.UpdateInfo // latest check result with an update; nil = none
+	checkFailed    bool
+	update         *app.UpdateInfo // last successful check, retained when the sheet closes
 	updateCtx      context.Context // identifies the active download, including queued UI callbacks
 	updateProgress int             // 0–100 while downloading; negative when the size is unknown
 	updateCancel   func()
@@ -186,45 +187,50 @@ func (s *shell) pasteInto(dst *string) {
 
 // --- view ---
 
-func (s *shell) settingsView(c *ui.Context) {
-	s.finishPanWrite()
+func (s *shell) settingsView() {
 	if !s.settings.started {
 		s.settings.started = true
 		s.loadSettings()
+		s.startUpdateCheck(false)
 	}
-	ui.Box(c).Fill().Children(func() {
-		if s.settings.panOpen {
-			s.panPage(c)
+	ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		if s.settings.aboutOpen {
+			s.aboutPage()
+		} else if s.settings.panOpen {
+			s.panPage()
 		} else {
-			s.settingsMain(c)
+			ui.Dynamic(s.settingsMain)
 		}
 		switch s.settings.sheet {
 		case setSheetSources:
-			s.sourcesSheet(c)
+			s.sourcesSheet()
 		case setSheetLiveSources:
-			s.liveSourcesSheet(c)
+			s.liveSourcesSheet()
 		case setSheetImport:
-			s.importSheet(c)
+			s.importSheet()
 		case setSheetImportLive:
-			s.importLiveSheetSettings(c)
+			s.importLiveSheetSettings()
 		case setSheetPanLogin:
-			s.panLoginSheet(c, mygo.Shell.OpenExternal)
+			s.panLoginSheet(mygo.Shell.OpenExternal)
 		case setSheetPlayback:
-			s.playbackSheet(c)
+			s.playbackSheet()
 		case setSheetUpdate:
-			s.updateSheet(c)
+			s.updateSheet()
 		}
 		if s.media != nil {
-			s.mediaSheet(c, s.media)
+			s.mediaSheet(s.media)
 		}
 	})
 }
 
-func (s *shell) settingsMain(c *ui.Context) {
-	width, height := c.Size()
-	top, right, bottom, left := c.SafeArea()
+func (s *shell) settingsMain() {
+	c := ui.Current()
+	size := c.Size().Get()
+	width, height := size.Width, size.Height
+	insets := c.SafeArea().Get()
+	top, right, bottom, left := insets.Top, insets.Right, insets.Bottom, insets.Left
 	viewportHeight := height - top - bottom
-	ui.Column(c).Fill().Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 		if s.settings.notice != "" {
 			const (
 				noticeFontSize = 13
@@ -234,116 +240,106 @@ func (s *shell) settingsMain(c *ui.Context) {
 				paddingY       = 8
 			)
 			textWidth := max(1, width-left-right-2*(marginX+paddingX))
-			_, noticeHeight := c.MeasureText(textWidth, ui.Span{Text: s.settings.notice, Size: noticeFontSize})
+			noticeHeight := c.ShapeText(s.settings.notice, style.FontSize(noticeFontSize), textWidth).Height
 			viewportHeight -= noticeHeight + marginTop + 2*paddingY
-			ui.Text(c, s.settings.notice).FontSize(noticeFontSize).TextColor(colAccentLt).
-				Background(colAccentSft).Radius(8).Padding(paddingY, paddingX).Margin(marginTop, marginX, 0, marginX)
+			ui.Text(s.settings.notice).Style(style.FontSize(noticeFontSize), style.TextColor(colAccentLt), style.Background(colAccentSft), style.Radius(8), style.Padding(paddingY, paddingX), style.Margin(marginTop, marginX, 0, marginX))
 		}
-		pageScroll(c).Children(func() {
+		pageScroll().TrackScroll(keepScroll(&s.settingsScroll)).Children(func() {
 			// Fill the scroll viewport on tall screens while letting the footer scroll on short ones.
-			ui.Column(c).FillWidth().MinHeight(max(0, viewportHeight)).Padding(0, 0, 78, 0).Children(func() {
-				s.brandBlock(c)
+			ui.Column().Style(style.Width(style.Fill), style.MinHeight(max(0, viewportHeight)), style.Padding(0, 0, 78, 0)).Children(func() {
+				s.brandBlock()
 				if s.settings.loading && len(s.settings.configs) == 0 {
-					ui.Text(c, "加载中…").FontSize(14).TextColor(colMuted).Padding(16, 16)
+					ui.Text("加载中…").Style(style.FontSize(14), style.TextColor(colMuted), style.Padding(16, 16))
 				} else {
-					s.settingsMenus(c)
-					ui.Box(c).Grow(1).Basis(0)
-					s.disclaimerBlock(c)
+					s.settingsMenus()
+					ui.Box().Style(style.Grow(1), style.Basis(0))
+					s.disclaimerBlock()
 				}
 			})
 		})
 	})
-	if c.Now().Before(s.settings.aboutUntil) {
-		c.After(s.settings.aboutUntil.Sub(c.Now()))
-		bg, border := floatingChrome(c)
-		ui.Column(c.Key("about-toast")).Absolute().Left(16).Right(16).Bottom(110).
-			AlignItems(ui.Center).PassThrough().Children(func() {
-			ui.Text(c, aboutMessage).FontSize(13).Bold().TextColor(colText).TextAlign(ui.Center).
-				MaxWidthPercent(100).Padding(8, 16).Background(bg).Border(1, border).Radius(999).PassThrough()
-		})
-	}
 }
 
-func (s *shell) brandBlock(c *ui.Context) {
-	ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(30, 16, 16, 16).Gap(10).Children(func() {
+func (s *shell) brandBlock() {
+	ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Padding(30, 16, 16, 16), style.Gap(10)).Children(func() {
 		if src := logoImage(); src != nil {
-			ui.Image(c, src).Size(64, 64).Radius(14)
+			ui.Image(func() ui.ImageSource { return src }).Style(style.Width(64), style.Height(64), style.Radius(14))
 		}
-		ui.Text(c, "小幕").FontSize(22).Bold().TextColor(colText)
+		ui.Text("小幕").Style(style.FontSize(22), style.FontWeight(style.Bold), style.TextColor(colText))
 	})
 }
 
 // menuCard is one prototype .menu group.
-func menuCard(c *ui.Context, body func()) {
-	ui.Column(c).Margin(10, 16, 0, 16).
-		Background(colFlat).Border(1, colLineSoft).Radius(20).Clip().Children(body)
+func menuCard(body func()) {
+	ui.Column().Style(style.Margin(10, 16, 0, 16), style.Background(colFlat), style.BorderWidth(1), style.BorderColor(colLineSoft), style.Radius(20), style.Overflow(style.Clip)).Children(body)
 }
 
 // menuRow is one prototype .mi line: icon, label, optional right
 // status, ›. The caller handles the tap.
-func menuRow(c *ui.Context, icon iconDraw, label, right string) ui.Element {
-	row := ui.Row(c).FillWidth().Padding(14, 16).Gap(12).AlignItems(ui.Center)
+func menuRow(icon iconDraw, label, right string) ui.Element {
+	return menuStatusRow(icon, label, right, false)
+}
+
+func menuStatusRow(icon iconDraw, label, right string, highlight bool) ui.Element {
+	row := ui.Row().Style(style.Width(style.Fill), style.Padding(14, 16), style.Gap(12), style.Align(style.Center))
 	row.Children(func() {
-		iconBox(c, 20, colText, icon)
-		ui.Text(c, label).FontSize(15).TextColor(colText).Grow(1).Basis(0).SingleLine().MaxLines(1)
+		iconBox(20, colText, icon)
+		ui.Text(label).Style(style.FontSize(15), style.TextColor(colText), style.Grow(1), style.Basis(0), style.SingleLine(true), style.MaxLines(1))
 		if right != "" {
-			ui.Text(c, right).FontSize(12).TextColor(colMuted).MaxWidthPercent(45).SingleLine().MaxLines(1).Shrink(0)
+			status := ui.Text(right).Style(style.FontSize(12), style.TextColor(colMuted), style.MaxWidth(style.Percent(45)), style.SingleLine(true), style.MaxLines(1), style.NoShrink(true))
+			if highlight {
+				status.Style(style.TextColor(colAccentLt), style.FontWeight(style.Bold), style.Background(colAccentSft), style.Radius(999), style.Padding(4, 9))
+			}
 		}
-		ui.Text(c, "›").FontSize(16).TextColor(colFaint).Shrink(0)
+		ui.Text("›").Style(style.FontSize(16), style.TextColor(colFaint), style.NoShrink(true))
 	})
 	return row
 }
 
-func (s *shell) settingsMenus(c *ui.Context) {
-	menuCard(c, func() {
+func (s *shell) settingsMenus() {
+	menuCard(func() {
 		total := 0
 		for _, n := range s.settings.siteCounts {
 			total += n
 		}
 		right := fmt.Sprintf("%d 个配置 · %d 个源", len(s.settings.configs), total)
-		if menuRow(c, iconLayers, "影视源", right).Clicked() {
+		menuRow(iconLayers, "影视源", right).OnClick(s.action(func() {
 			s.settings.notice = ""
 			s.settings.sheet = setSheetSources
-		}
-		divider(c, colLineSoft)
+		}))
+		divider(colLineSoft)
 		enabled := 0
 		for _, source := range s.settings.liveSources {
 			if source.Enabled {
 				enabled++
 			}
 		}
-		if menuRow(c, iconTV, "直播源", fmt.Sprintf("%d/%d 已启用", enabled, len(s.settings.liveSources))).Clicked() {
+		menuRow(iconTV, "直播源", fmt.Sprintf("%d/%d 已启用", enabled, len(s.settings.liveSources))).OnClick(s.action(func() {
 			s.settings.liveNotice = ""
 			s.settings.confirmLiveDelete = 0
 			s.settings.sheet = setSheetLiveSources
-		}
-		divider(c, colLineSoft)
-		if menuRow(c, iconStackedPosters, "媒体库", "Emby / Jellyfin").Clicked() {
+		}))
+		divider(colLineSoft)
+		menuRow(iconStackedPosters, "媒体库", "Emby / Jellyfin").OnClick(s.action(func() {
 			s.openMediaSettings()
-		}
+		}))
 	})
-	menuCard(c, func() {
-		if menuRow(c, iconCloud, "网盘账号", panSummaryText(s.settings.pan)).Clicked() {
+	menuCard(func() {
+		menuRow(iconCloud, "网盘账号", panSummaryText(s.settings.pan)).OnClick(s.action(func() {
 			s.settings.panOpen = true
-		}
+		}))
 	})
-	menuCard(c, func() {
-		if menuRow(c, iconSliders, "播放与弹幕设置", "").Clicked() {
+	menuCard(func() {
+		menuRow(iconSliders, "播放与弹幕设置", "").OnClick(s.action(func() {
 			s.settings.sheet = setSheetPlayback
-		}
-		divider(c, colLineSoft)
-		updateRight := ""
-		if s.settings.checkingUpdate {
-			updateRight = "检查中…"
-		}
-		if menuRow(c, iconRefresh, "检查更新", updateRight).Clicked() {
-			s.startUpdateCheck()
-		}
-		divider(c, colLineSoft)
-		if menuRow(c, iconInfo, "关于小幕", "").Clicked() {
-			s.settings.aboutUntil = c.Now().Add(2500 * time.Millisecond)
-			c.Announce(aboutMessage)
-		}
+		}))
+		divider(colLineSoft)
+		s.updateRow()
+		divider(colLineSoft)
+		menuRow(iconInfo, "关于小幕", "当前 v"+appVersion).OnClick(s.action(func() {
+			s.settings.notice = ""
+			s.settings.aboutOpen = true
+		}))
 	})
 }
 
@@ -367,47 +363,47 @@ func panSummaryText(states []app.PanProviderState) string {
 
 // --- Source settings sheets ---
 
-func (s *shell) sourcesSheet(c *ui.Context) {
-	sheetShell(c, "管理影视源", func() { s.settings.sheet = setSheetNone }, func() {
+func (s *shell) sourcesSheet() {
+	s.sheetShell("管理影视源", func() { s.settings.sheet = setSheetNone }, func() {
 		if s.settings.notice != "" {
-			ui.Text(c, s.settings.notice).FontSize(13).TextColor(colAccentLt)
+			ui.Text(s.settings.notice).Style(style.FontSize(13), style.TextColor(colAccentLt))
 		}
 		if s.settings.err != "" {
-			retryBlock(c, s.settings.err, 0, 0, s.loadSettings)
+			s.retryBlock(s.settings.err, 0, 0, s.loadSettings)
 		}
-		ui.Text(c, "点播配置").FontSize(13).TextColor(colMuted)
+		ui.Text("点播配置").Style(style.FontSize(13), style.TextColor(colMuted))
 		if len(s.settings.configs) == 0 && s.settings.err == "" {
-			ui.Text(c, "还没导入配置，导入后就能搜了").FontSize(14).TextColor(colMuted).Padding(8, 4)
+			ui.Text("还没导入配置，导入后就能搜了").Style(style.FontSize(14), style.TextColor(colMuted), style.Padding(8, 4))
 		}
-		for i, row := range s.settings.configs {
-			s.configOptRow(c.Key(i), row)
+		for _, row := range s.settings.configs {
+			s.configOptRow(row)
 		}
-		if accentButton(c, "＋ 导入配置").Clicked() {
+		accentButton("＋ 导入配置").OnClick(s.action(func() {
 			s.settings.notice = ""
 			s.settings.sheet = setSheetImport
-		}
+		}))
 	})
 }
 
-func (s *shell) liveSourcesSheet(c *ui.Context) {
-	sheetShell(c, "管理直播源", func() { s.settings.sheet = setSheetNone }, func() {
+func (s *shell) liveSourcesSheet() {
+	s.sheetShell("管理直播源", func() { s.settings.sheet = setSheetNone }, func() {
 		if s.settings.liveNotice != "" {
-			ui.Text(c, s.settings.liveNotice).FontSize(13).TextColor(colAccentLt)
+			ui.Text(s.settings.liveNotice).Style(style.FontSize(13), style.TextColor(colAccentLt))
 		}
 		if len(s.settings.liveSources) == 0 {
-			ui.Text(c, "还没导入直播源").FontSize(14).TextColor(colMuted).Padding(8, 4)
+			ui.Text("还没导入直播源").Style(style.FontSize(14), style.TextColor(colMuted), style.Padding(8, 4))
 		}
 		for _, src := range s.settings.liveSources {
-			s.liveSourceRow(c.Key(src.ID), src)
+			s.liveSourceRow(src)
 		}
-		if accentButton(c, "＋ 导入直播源").Disabled(s.settings.liveBusy).Clicked() {
+		accentButton("＋ 导入直播源").Disabled(s.settings.liveBusy).OnClick(s.action(func() {
 			s.settings.importLiveError = ""
 			s.settings.sheet = setSheetImportLive
-		}
+		}))
 	})
 }
 
-func (s *shell) liveSourceRow(c *ui.Context, src store.LiveSource) {
+func (s *shell) liveSourceRow(src store.LiveSource) {
 	name := src.Name
 	if name == "" {
 		name = "未命名直播源"
@@ -416,29 +412,29 @@ func (s *shell) liveSourceRow(c *ui.Context, src store.LiveSource) {
 	if src.Enabled {
 		status, toggle = "已启用", "停用"
 	}
-	ui.Column(c).FillWidth().Children(func() {
-		optRow(c, name, status, src.Enabled)
+	ui.Column().Style(style.Width(style.Fill)).Children(func() {
+		optRow(name, status, src.Enabled)
 		if u, err := url.Parse(src.URL); err == nil {
-			ui.Text(c, u.Host+u.EscapedPath()).FontSize(11).TextColor(colMuted).SingleLine().MaxLines(1).Padding(2, 4)
+			ui.Text(u.Host+u.EscapedPath()).Style(style.FontSize(11), style.TextColor(colMuted), style.SingleLine(true), style.MaxLines(1), style.Padding(2, 4))
 		}
-		ui.Row(c).FillWidth().Padding(2, 4, 6, 4).Gap(16).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Padding(2, 4, 6, 4), style.Gap(16)).Children(func() {
 			if s.settings.confirmLiveDelete == src.ID {
-				if chip(c, "确认删除", true).Role(ui.RoleButton).Clicked() {
+				chip("确认删除", true).Role(ui.RoleButton).OnClick(s.action(func() {
 					s.deleteLiveSource(src.ID)
-				}
-				if chip(c, "取消", false).Role(ui.RoleButton).Clicked() {
+				}))
+				chip("取消", false).Role(ui.RoleButton).OnClick(s.action(func() {
 					s.settings.confirmLiveDelete = 0
-				}
+				}))
 				return
 			}
-			if ui.Text(c, toggle).FontSize(13).TextColor(colText).Padding(8, 4).
-				Role(ui.RoleButton).Disabled(s.settings.liveBusy).Clicked() {
+			ui.Text(toggle).Style(style.FontSize(13), style.TextColor(colText), style.Padding(8, 4)).
+				Role(ui.RoleButton).Disabled(s.settings.liveBusy).OnClick(s.action(func() {
 				s.settings.confirmLiveDelete = 0
 				s.changeLiveSources(func() error { return s.svc.SetLiveSourceEnabled(src.ID, !src.Enabled) }, "已"+toggle+"直播源")
-			}
-			if chip(c, "删除", false).Role(ui.RoleButton).Disabled(s.settings.liveBusy).Clicked() {
+			}))
+			chip("删除", false).Role(ui.RoleButton).Disabled(s.settings.liveBusy).OnClick(s.action(func() {
 				s.settings.confirmLiveDelete = src.ID
-			}
+			}))
 		})
 	})
 }
@@ -473,45 +469,47 @@ func (s *shell) changeLiveSources(change func() error, notice string) {
 // configOptRow: tap switches the current config (prototype opt
 // row); refresh/delete/sites stay as a compact secondary line —
 // the prototype sheet does not draw them, real use needs them.
-func (s *shell) configOptRow(c *ui.Context, row configRow) {
-	ui.Column(c).FillWidth().Children(func() {
+func (s *shell) configOptRow(row configRow) {
+	ui.Column().Style(style.Width(style.Fill)).Children(func() {
 		right := fmt.Sprintf("%d 个源", s.settings.siteCounts[row.ID])
 		if row.IsCurrent {
 			right += " · 已启用"
 		}
-		if optRow(c, row.Name, right, row.IsCurrent).Clicked() && !row.IsCurrent {
-			s.switchConfig(row.ID)
-		}
-		if row.LastError != "" {
-			ui.Text(c, "上次刷新失败："+row.LastError).FontSize(12).TextColor(colAccentLt).MaxLines(2).Padding(2, 4)
-		}
-		ui.Row(c).FillWidth().Padding(2, 4, 6, 4).Gap(16).Children(func() {
-			if ui.Text(c, "刷新").FontSize(12).TextColor(colMuted).Padding(4, 2).Clicked() {
-				s.refreshConfig(row.ID)
+		optRow(row.Name, right, row.IsCurrent).OnClick(s.action(func() {
+			if !row.IsCurrent {
+				s.switchConfig(row.ID)
 			}
+		}))
+		if row.LastError != "" {
+			ui.Text("上次刷新失败："+row.LastError).Style(style.FontSize(12), style.TextColor(colAccentLt), style.MaxLines(2), style.Padding(2, 4))
+		}
+		ui.Row().Style(style.Width(style.Fill), style.Padding(2, 4, 6, 4), style.Gap(16)).Children(func() {
+			ui.Text("刷新").Style(style.FontSize(12), style.TextColor(colMuted), style.Padding(4, 2)).OnClick(s.action(func() {
+				s.refreshConfig(row.ID)
+			}))
 			deleteLabel := "删除"
 			if s.settings.confirmDelete == row.ID {
 				deleteLabel = "再点一次删除"
 			}
-			if ui.Text(c, deleteLabel).FontSize(12).TextColor(colMuted).Padding(4, 2).Clicked() {
+			ui.Text(deleteLabel).Style(style.FontSize(12), style.TextColor(colMuted), style.Padding(4, 2)).OnClick(s.action(func() {
 				s.deleteConfig(row.ID)
-			}
+			}))
 			sitesLabel := "站点 ›"
 			if s.settings.sitesFor == row.ID {
 				sitesLabel = "站点 ⌄"
 			}
-			if ui.Text(c, sitesLabel).FontSize(12).TextColor(colMuted).Padding(4, 2).Clicked() {
+			ui.Text(sitesLabel).Style(style.FontSize(12), style.TextColor(colMuted), style.Padding(4, 2)).OnClick(s.action(func() {
 				s.toggleSites(row.ID)
-			}
+			}))
 		})
 		if s.settings.sitesFor == row.ID {
-			s.sitesList(c, row.ID)
+			s.sitesList(row.ID)
 		}
 	})
 }
 
-func (s *shell) importSheet(c *ui.Context) {
-	s.urlImportSheet(c, urlImportSheetOpts{
+func (s *shell) importSheet() {
+	s.urlImportSheet(urlImportSheetOpts{
 		title: "导入配置", label: "配置地址（粘贴链接）", placeholder: "https://…/config.json",
 		dst: &s.settings.importURL, busy: s.settings.importing, showScan: true,
 		errText: s.settings.notice,
@@ -520,8 +518,8 @@ func (s *shell) importSheet(c *ui.Context) {
 	})
 }
 
-func (s *shell) importLiveSheetSettings(c *ui.Context) {
-	s.urlImportSheet(c, urlImportSheetOpts{
+func (s *shell) importLiveSheetSettings() {
+	s.urlImportSheet(urlImportSheetOpts{
 		title: "导入直播源", label: "直播源地址（M3U / TXT 频道表链接）", placeholder: "https://…/channels.m3u",
 		dst: &s.settings.importLiveURL, busy: s.settings.importingLive, showScan: true, scanLive: true,
 		errText: s.settings.importLiveError,
@@ -666,18 +664,18 @@ func (s *shell) loadSites(configID int64) {
 	})
 }
 
-func (s *shell) sitesList(c *ui.Context, configID int64) {
+func (s *shell) sitesList(configID int64) {
 	if s.settings.sitesLoading {
-		ui.Text(c, "加载中…").FontSize(13).TextColor(colMuted).Padding(6, 4)
+		ui.Text("加载中…").Style(style.FontSize(13), style.TextColor(colMuted), style.Padding(6, 4))
 		return
 	}
 	if len(s.settings.sites) == 0 {
-		ui.Text(c, "这个配置里没有站点").FontSize(13).TextColor(colMuted).Padding(6, 4)
+		ui.Text("这个配置里没有站点").Style(style.FontSize(13), style.TextColor(colMuted), style.Padding(6, 4))
 		return
 	}
 	for i := range s.settings.sites {
 		site := &s.settings.sites[i]
-		ui.Row(c.Key(i)).FillWidth().Padding(5, 4).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Row().Key(i).Style(style.Width(style.Fill), style.Padding(5, 4), style.Gap(8), style.Align(style.Center)).Children(func() {
 			name := site.Name
 			if name == "" {
 				name = site.SiteKey
@@ -686,56 +684,56 @@ func (s *shell) sitesList(c *ui.Context, configID int64) {
 			if site.Missing {
 				nameColor = colFaint
 			}
-			ui.Text(c, name).FontSize(14).TextColor(nameColor).SingleLine().MaxLines(1).Grow(1).Basis(0)
+			ui.Text(name).Style(style.FontSize(14), style.TextColor(nameColor), style.SingleLine(true), style.MaxLines(1), style.Grow(1), style.Basis(0))
 			if site.Missing {
-				ui.Text(c, "已消失").FontSize(12).TextColor(colFaint).Shrink(0)
+				ui.Text("已消失").Style(style.FontSize(12), style.TextColor(colFaint), style.NoShrink(true))
 			}
-			if switchControl(c, site.Enabled) {
+			switchControl(site.Enabled).OnClick(s.action(func() {
 				site.Enabled = !site.Enabled
 				id, enabled := site.ID, site.Enabled
 				go logging.Guard("setSiteEnabled", func() { _ = s.svc.SetSiteEnabled(id, enabled) })
-			}
+			}))
 		})
 	}
 }
 
 // --- 网盘账号子页 ---
 
-func (s *shell) panPage(c *ui.Context) {
-	ui.Column(c).Fill().Children(func() {
-		ui.Row(c).FillWidth().Padding(10, 16, 4, 6).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
-			if ui.Text(c, "‹").FontSize(22).TextColor(colText).Padding(6, 8).Shrink(0).Clicked() {
+func (s *shell) panPage() {
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Padding(10, 16, 4, 6), style.Gap(2), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			ui.Text("‹").Style(style.FontSize(22), style.TextColor(colText), style.Padding(6, 8), style.NoShrink(true)).OnClick(s.action(func() {
 				s.settings.panOpen = false
-			}
-			ui.Text(c, "网盘账号").FontSize(17).Bold().TextColor(colText)
+			}))
+			ui.Text("网盘账号").Style(style.FontSize(17), style.FontWeight(style.Bold), style.TextColor(colText))
 		})
-		ui.Text(c, "添加自己的网盘授权后，即可用于播放。").FontSize(12).TextColor(colMuted).Padding(2, 16, 8, 16)
-		noticeBanner(c, s.credentialNotice, 0, 8)
-		noticeBanner(c, s.settings.notice, 0, 8)
-		pageScroll(c).Children(func() {
-			ui.Column(c).FillWidth().Padding(0, 0, 16, 0).Children(func() {
-				menuCard(c, func() {
+		ui.Text("添加自己的网盘授权后，即可用于播放。").Style(style.FontSize(12), style.TextColor(colMuted), style.Padding(2, 16, 8, 16))
+		noticeBanner(s.credentialNotice, 0, 8)
+		noticeBanner(s.settings.notice, 0, 8)
+		pageScroll().TrackScroll(keepScroll(&s.panScroll)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(0, 0, 16, 0)).Children(func() {
+				menuCard(func() {
 					rows := panRowsOf(s.settings.pan)
 					for i, row := range rows {
 						if i > 0 {
-							divider(c, colLineSoft)
+							divider(colLineSoft)
 						}
 						state := s.settings.pan[i]
-						ui.Row(c.Key(i)).FillWidth().Padding(14, 16).Gap(12).AlignItems(ui.Center).Children(func() {
-							iconBox(c, 20, colText, iconCloud)
-							ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
-								ui.Text(c, row.Label).FontSize(15).TextColor(colText)
-								ui.Text(c, row.StatusText).FontSize(12).TextColor(colMuted)
+						ui.Row().Key(i).Style(style.Width(style.Fill), style.Padding(14, 16), style.Gap(12), style.Align(style.Center)).Children(func() {
+							iconBox(20, colText, iconCloud)
+							ui.Column().Style(style.Grow(1), style.Basis(0), style.Gap(2)).Children(func() {
+								ui.Text(row.Label).Style(style.FontSize(15), style.TextColor(colText))
+								ui.Text(row.StatusText).Style(style.FontSize(12), style.TextColor(colMuted))
 							})
-							if chip(c, row.ActionText, false).Disabled(s.settings.panWrite != nil).Clicked() {
+							chip(row.ActionText, false).Disabled(s.settings.panWrite != nil).OnClick(s.action(func() {
 								if row.LoggedIn {
-									s.writePanAuthorization(c, state, "")
+									s.writePanAuthorization(state, "")
 								} else {
 									s.settings.notice = ""
 									s.settings.panSheetAt = i
 									s.settings.sheet = setSheetPanLogin
 								}
-							}
+							}))
 						})
 					}
 				})
@@ -744,7 +742,8 @@ func (s *shell) panPage(c *ui.Context) {
 	})
 }
 
-func (s *shell) panLoginSheet(c *ui.Context, openWebsite func(string) error) {
+func (s *shell) panLoginSheet(openWebsite func(string) error) {
+	c := ui.Current()
 	if s.settings.panSheetAt < 0 || s.settings.panSheetAt >= len(s.settings.pan) {
 		return
 	}
@@ -754,34 +753,34 @@ func (s *shell) panLoginSheet(c *ui.Context, openWebsite func(string) error) {
 	if state.Provider == pan.ProviderAli {
 		label = "刷新令牌（refresh_token）"
 	}
-	sheetShell(c, "添加"+state.Label+"授权", s.closePanLogin, func() {
-		ui.Text(c, "请粘贴你已有的"+state.Label+label+"。在浏览器登录后，仍需返回小幕手动填写。").
-			FontSize(13).TextColor(colMuted)
-		if ghostButton(c, "打开官方登录页").Disabled(busy).Clicked() {
+	s.sheetShell("添加"+state.Label+"授权", s.closePanLogin, func() {
+		ui.Text("请粘贴你已有的"+state.Label+label+"。在浏览器登录后，仍需返回小幕手动填写。").
+			Style(style.FontSize(13), style.TextColor(colMuted))
+		ghostButton("打开官方登录页").Disabled(busy).OnClick(s.action(func() {
 			s.settings.panError = ""
 			if err := openWebsite(state.LoginURL); err != nil {
 				s.settings.panError = "无法打开登录页，请稍后重试"
 			}
-		}
-		fieldLabel(c, label)
-		fieldInput(c, &s.settings.panCredential, label).Password().Label("授权凭证").Disabled(busy)
-		if ghostButton(c, "从剪贴板粘贴").Disabled(busy).Clicked() {
-			value := strings.TrimSpace(c.ReadClipboard())
+		}))
+		fieldLabel(label)
+		fieldInput(&s.settings.panCredential, label).Password(true).Label("授权凭证").Disabled(busy)
+		ghostButton("从剪贴板粘贴").Disabled(busy).OnClick(s.action(func() {
+			value := strings.TrimSpace(c.Clipboard().Text())
 			if value == "" {
 				s.settings.panError = "剪贴板中没有可粘贴的文字"
 			} else {
 				s.settings.panCredential, s.settings.panError = value, ""
 			}
-		}
-		noticeBanner(c, s.credentialNotice, 0, 0)
+		}))
+		noticeBanner(s.credentialNotice, 0, 0)
 		save := "保存授权"
 		if busy {
 			save = "正在保存…"
 		}
-		if accentButton(c, save).Disabled(busy).Clicked() {
-			s.savePanCredential(c, state)
-		}
-		noticeBanner(c, s.settings.panError, 0, 0)
+		accentButton(save).Disabled(busy).OnClick(s.action(func() {
+			s.savePanCredential(state)
+		}))
+		noticeBanner(s.settings.panError, 0, 0)
 	})
 }
 
@@ -794,13 +793,13 @@ func (s *shell) closePanLogin() {
 	s.settings.panCredential, s.settings.panError = "", ""
 }
 
-func (s *shell) savePanCredential(c *ui.Context, state app.PanProviderState) {
+func (s *shell) savePanCredential(state app.PanProviderState) {
 	value, msg := normalizeDriveCredential(state.Provider, s.settings.panCredential)
 	if msg != "" {
 		s.settings.panError = msg
 		return
 	}
-	s.writePanAuthorization(c, state, value)
+	s.writePanAuthorization(state, value)
 }
 
 // normalizeDriveCredential trims a pasted credential. Cookie rows accept
@@ -849,7 +848,8 @@ var confirmPanAuth = confirmStoredPanAuth
 // Only one platform write may be in flight. Leaving the login sheet
 // cancels it: a credential written before the cancel is removed, and
 // the result is not announced after the form is gone.
-func (s *shell) writePanAuthorization(c *ui.Context, state app.PanProviderState, value string) {
+func (s *shell) writePanAuthorization(state app.PanProviderState, value string) {
+	c := ui.Current()
 	if s.settings.panWrite != nil {
 		return
 	}
@@ -858,7 +858,7 @@ func (s *shell) writePanAuthorization(c *ui.Context, state app.PanProviderState,
 	s.settings.panError, s.settings.notice = "", ""
 	ctx, cancel := context.WithCancel(context.Background())
 	s.settings.panCancel = cancel
-	window := c.Services()
+
 	go logging.Guard("writePanAuthorization", func() {
 		ok := false
 		rejected := false
@@ -872,7 +872,7 @@ func (s *shell) writePanAuthorization(c *ui.Context, state app.PanProviderState,
 				ok = false
 			}
 			done <- func() { s.panAuthorizationResult(state, ok, rejected && !cancelled) }
-			window.Invalidate()
+			c.Post(s.action(s.finishPanWrite))
 		}()
 		if ctx.Err() != nil {
 			return
@@ -944,56 +944,95 @@ func (s *shell) panAuthorizationResult(state app.PanProviderState, ok, rejected 
 
 // --- 检查更新 ---
 
-// startUpdateCheck asks the service for the latest release off the
-// UI goroutine: an update opens the update sheet, anything else
-// lands in the notice line in plain words.
-func (s *shell) startUpdateCheck() {
+func (s *shell) updateRow() {
+	info := s.settings.update
+	available := info != nil && info.HasUpdate && info.HasPackage
+	status := ""
+	switch {
+	case s.settings.checkingUpdate:
+		status = "检查中…"
+	case available:
+		status = "有新版 v" + info.LatestVersion
+	case s.settings.checkFailed:
+		status = "检查失败，重试"
+	case info != nil && info.HasUpdate:
+		status = "暂无适用安装包"
+	case info != nil && info.LatestVersion == "":
+		status = "暂无版本信息"
+	case info != nil:
+		status = "已是最新版本"
+	}
+	menuStatusRow(iconRefresh, "检查更新", status, available).Disabled(s.settings.checkingUpdate).OnClick(s.action(func() {
+		s.settings.notice = ""
+		if available {
+			s.settings.sheet = setSheetUpdate
+			return
+		}
+		s.startUpdateCheck(true)
+	}))
+}
+
+// The first visit checks silently. A manual check can open details only
+// if the user is still on the page that requested them.
+func (s *shell) startUpdateCheck(manual bool) {
 	if s.settings.checkingUpdate {
 		return
 	}
 	s.settings.checkingUpdate = true
-	s.settings.notice = ""
-	go logging.Guard("startUpdateCheck", func() {
-		info, err := s.svc.CheckUpdate(context.Background())
-		s.update(func() {
-			s.settings.checkingUpdate = false
-			if err != nil {
-				s.settings.notice = "检查失败，稍后再试"
-				return
-			}
-			if !info.HasUpdate {
-				s.settings.notice = "已是最新版本（" + appVersion + "）"
-				return
-			}
-			s.settings.update = &info
-			s.settings.sheet = setSheetUpdate
-		})
-	})
+	about := s.settings.aboutOpen
+	go func() {
+		var info app.UpdateInfo
+		var err error
+		defer func() {
+			s.update(func() { s.finishUpdateCheck(info, err, manual && about == s.settings.aboutOpen) })
+		}()
+		defer logging.Recover("startUpdateCheck", &err)
+		info, err = s.svc.CheckUpdate(context.Background())
+	}()
 }
 
-func (s *shell) updateSheet(c *ui.Context) {
+func (s *shell) finishUpdateCheck(info app.UpdateInfo, err error, showDetails bool) {
+	s.settings.checkingUpdate = false
+	s.settings.checkFailed = err != nil
+	if err != nil {
+		return
+	}
+	s.settings.update = &info
+	if showDetails && info.HasUpdate && s.tab == tabSettings && s.settings.sheet == setSheetNone &&
+		!s.settings.panOpen && s.media == nil && s.scan == nil {
+		s.settings.sheet = setSheetUpdate
+	}
+}
+
+func (s *shell) updateSheet() {
 	info := s.settings.update
 	if info == nil {
 		return
 	}
 	inApp := canInstallInApp() && app.DirectAPK(info.DownloadURL)
-	sheetShell(c, "发现新版本", s.dismissUpdateSheet, func() {
-		ui.Text(c, "小幕 v"+info.LatestVersion+" 已发布（当前 v"+appVersion+"）").
-			FontSize(15).Bold().TextColor(colText)
+	s.sheetShell("发现新版本", s.dismissUpdateSheet, func() {
+		ui.Text("小幕 v"+info.LatestVersion+" 已发布（当前 v"+appVersion+"）").
+			Style(style.FontSize(15), style.FontWeight(style.Bold), style.TextColor(colText))
 		if notes := strings.TrimSpace(info.Notes); notes != "" {
-			ui.Text(c, truncateRunes(notes, 600)).FontSize(13).TextColor(colMuted).LineHeight(1.6)
+			ui.Text(truncateRunes(notes, 600)).Style(style.FontSize(13), style.TextColor(colMuted), style.LineHeight(1.6))
 		}
-		if accentButton(c, s.updateActionLabel(info)).Clicked() && s.settings.updateCtx == nil {
-			s.startUpdateDownload(info, inApp)
-		}
+		accentButton(s.updateActionLabel(info)).OnClick(s.action(func() {
+			if s.settings.updateCtx == nil {
+				s.startUpdateDownload(info, inApp)
+			}
+		}))
 		if s.settings.notice != "" {
-			ui.Text(c, s.settings.notice).FontSize(13).TextColor(colAccentLt).LineHeight(1.5)
+			ui.Text(s.settings.notice).Style(style.FontSize(13), style.TextColor(colAccentLt), style.LineHeight(1.5))
 		}
 		hint := "下载后按系统提示安装。"
-		if inApp {
+		if !info.HasPackage {
+			hint = "这个版本暂未提供适用于本机的安装包。"
+		} else if inApp {
 			hint = "下载完成后会打开系统安装，确认后覆盖当前版本。第一次需要允许小幕安装应用。"
+		} else if runtime.GOOS == "ios" {
+			hint = "请在发布页的附件中查找 .ipa 文件，下载后需重新自签才能安装。"
 		}
-		ui.Text(c, hint).FontSize(12).TextColor(colMuted).LineHeight(1.5)
+		ui.Text(hint).Style(style.FontSize(12), style.TextColor(colMuted), style.LineHeight(1.5))
 	})
 }
 
@@ -1011,6 +1050,9 @@ func (s *shell) updateActionLabel(info *app.UpdateInfo) string {
 	if canInstallInApp() && info != nil && app.DirectAPK(info.DownloadURL) {
 		return "下载并安装"
 	}
+	if runtime.GOOS == "ios" || (info != nil && info.DownloadURL == info.ReleaseURL) {
+		return "查看发布页"
+	}
 	return "去下载"
 }
 
@@ -1024,16 +1066,21 @@ func (s *shell) dismissUpdateSheet() {
 	s.settings.sheet = setSheetNone
 }
 
-// startUpdateDownload installs a GitHub APK from inside the Android
-// app. Anywhere else, and for a link that is not the APK itself, it
-// opens the release in the browser as before.
+// DownloadURL can point to an APK even when the release also has an IPA.
+func externalUpdateURL(info *app.UpdateInfo, goos string) string {
+	if goos == "ios" {
+		return info.ReleaseURL
+	}
+	return info.DownloadURL
+}
+
 func (s *shell) startUpdateDownload(info *app.UpdateInfo, inApp bool) {
 	if info == nil || s.settings.updateCtx != nil {
 		return
 	}
 	if !inApp {
 		s.dismissUpdateSheet()
-		if err := mygo.Shell.OpenExternal(info.DownloadURL); err != nil {
+		if err := mygo.Shell.OpenExternal(externalUpdateURL(info, runtime.GOOS)); err != nil {
 			s.settings.notice = "没打开下载链接，稍后再试"
 		}
 		return
@@ -1134,48 +1181,52 @@ func truncateRunes(s string, n int) string {
 
 // --- 播放与弹幕设置 sheet ---
 
-func (s *shell) playbackSheet(c *ui.Context) {
-	sheetShell(c, "播放与弹幕设置", func() { s.settings.sheet = setSheetNone }, func() {
-		ui.Column(c).FillWidth().Gap(6).Children(func() {
-			fieldLabel(c, "弹幕密度")
-			sl := ui.Slider(c, &s.settings.danmakuDensity, 0, 100)
-			if sl.Changed() {
+func (s *shell) playbackSheet() {
+	s.sheetShell("播放与弹幕设置", func() { s.settings.sheet = setSheetNone }, func() {
+		ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+			fieldLabel("弹幕密度")
+			value := ui.NewSignal(s.settings.danmakuDensity)
+			ui.Slider(value, 0, 100).OnChange(func() {
+				s.settings.danmakuDensity = value.Peek()
 				s.saveSetting(app.SettingDanmakuDensity, densityValueFromPct(s.settings.danmakuDensity))
-			}
+			})
 		})
-		ui.Column(c).FillWidth().Gap(6).Children(func() {
-			fieldLabel(c, "弹幕字号")
-			sl := ui.Slider(c, &s.settings.danmakuSize, 14, 36)
-			if sl.Changed() {
+		ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+			fieldLabel("弹幕字号")
+			value := ui.NewSignal(s.settings.danmakuSize)
+			ui.Slider(value, 14, 36).OnChange(func() {
+				s.settings.danmakuSize = value.Peek()
 				s.saveSetting(app.SettingDanmakuSize, s.settings.danmakuSize)
-			}
+			})
 		})
-		switchOptRow(c, "弹幕防挡字幕", &s.settings.danmakuProtect, func(on bool) {
+		s.switchOptRow("弹幕防挡字幕", &s.settings.danmakuProtect, func(on bool) {
 			s.saveSetting(app.SettingDanmakuProtectSubtitle, on)
 		})
-		switchOptRow(c, "自动下一集", &s.settings.autoNext, func(on bool) {
+		s.switchOptRow("自动下一集", &s.settings.autoNext, func(on bool) {
 			s.saveSetting(settingAutoNext, on)
 		})
 		// 网盘画质偏好 is an implementation addition (not in the
 		// prototype sheet), kept at the end.
-		ui.Column(c).FillWidth().Gap(6).Padding(10, 0, 0, 0).Children(func() {
-			fieldLabel(c, "网盘画质偏好")
-			ui.Row(c).FillWidth().Wrap().Gap(8).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Gap(6), style.Padding(10, 0, 0, 0)).Children(func() {
+			fieldLabel("网盘画质偏好")
+			ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(8)).Children(func() {
 				for i, label := range qualityLabels {
-					if chip(c.Key(i), label, s.settings.quality == i).Clicked() && s.settings.quality != i {
-						s.settings.quality = i
-						s.saveSetting(app.SettingPlaybackQuality, qualityValues[i])
-					}
+					chip(label, s.settings.quality == i).OnClick(s.action(func() {
+						if s.settings.quality != i {
+							s.settings.quality = i
+							s.saveSetting(app.SettingPlaybackQuality, qualityValues[i])
+						}
+					}))
 				}
 			})
 		})
 	})
 }
 
-func (s *shell) disclaimerBlock(c *ui.Context) {
-	ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(32, 20, 0, 20).Gap(12).Children(func() {
-		ui.Text(c, "免责声明").FontSize(20).Bold().TextColor(colText)
-		ui.Text(c, disclaimerText).FillWidth().FontSize(12).FixedLineHeight(21).TextColor(colMuted).TextAlign(ui.Center)
-		ui.Text(c, disclaimerPrivacy).FillWidth().FontSize(12).FixedLineHeight(21).TextColor(colMuted).TextAlign(ui.Center)
+func (s *shell) disclaimerBlock() {
+	ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Padding(32, 20, 0, 20), style.Gap(12)).Children(func() {
+		ui.Text("免责声明").Style(style.FontSize(20), style.FontWeight(style.Bold), style.TextColor(colText))
+		ui.Text(disclaimerText).Style(style.Width(style.Fill), style.FontSize(12), style.FixedLineHeight(21), style.TextColor(colMuted), style.TextAlign(style.Center))
+		ui.Text(disclaimerPrivacy).Style(style.Width(style.Fill), style.FontSize(12), style.FixedLineHeight(21), style.TextColor(colMuted), style.TextAlign(style.Center))
 	})
 }
