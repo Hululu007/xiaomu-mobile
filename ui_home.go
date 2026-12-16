@@ -211,7 +211,8 @@ func (s *shell) cwCardView(c *ui.Context, card cwCard) {
 func (s *shell) resumeArtwork(c *ui.Context, card cwCard) ui.Element {
 	if card.Kind == store.HistoryKindMedia && s.svc != nil {
 		key := fmt.Sprintf("resume:%s:%s:%s:%t", card.SiteKey, card.MediaUser, card.VideoID, card.Frame != nil)
-		return posterImageFit(c, key, key, 450, ui.Contain, card.Frame, func() (ui.ImageSource, error) {
+		source := posterSource{rawURL: key, key: key, maxSide: 450}
+		return posterImageFit(c, source, ui.Contain, card.Frame, func() (ui.ImageSource, error) {
 			if session, err := s.svc.MediaSessionForHistory(card.SiteKey, card.MediaUser); err == nil {
 				ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 				defer cancel()
@@ -235,8 +236,10 @@ func (s *shell) resumeArtwork(c *ui.Context, card cwCard) ui.Element {
 			return nil, nil
 		})
 	}
+	source := posterSource{rawURL: card.Pic, key: card.Pic, maxSide: 450}
 	if card.Frame != nil {
-		return posterImageFit(c, card.Pic, "resume-cover:"+card.Pic, 450, ui.Contain, card.Frame, func() (ui.ImageSource, error) {
+		source.key = "resume-cover:" + card.Pic
+		return posterImageFit(c, source, ui.Contain, card.Frame, func() (ui.ImageSource, error) {
 			cover, err := posters.download(card.Pic, 450)
 			if err == nil && landscapeArtwork(cover) {
 				return cover, nil
@@ -244,7 +247,7 @@ func (s *shell) resumeArtwork(c *ui.Context, card cwCard) ui.Element {
 			return nil, err
 		})
 	}
-	return posterImageFit(c, card.Pic, card.Pic, 450, ui.Contain, nil, nil)
+	return posterImageFit(c, source, ui.Contain, nil, nil)
 }
 
 func landscapeArtwork(src ui.ImageSource) bool {
@@ -439,12 +442,13 @@ func posterCell(c *ui.Context, card hotCard) ui.Element {
 	col := ui.Column(c).Gap(4)
 	col.Children(func() {
 		// Keep the cover key so the detail hero can show this bitmap while loading.
-		cachedPosterImage(
-			c,
-			cmp.Or(card.Thumb, card.Cover),
-			card.Cover,
-			300,
-		).FillWidth().AspectRatio(3.0 / 4.2).Radius(9)
+		source := posterSource{
+			rawURL:    cmp.Or(card.Thumb, card.Cover),
+			key:       card.Cover,
+			maxSide:   300,
+			thumbnail: card.Thumb != "",
+		}
+		posterImageFit(c, source, ui.Cover, nil, nil).FillWidth().AspectRatio(3.0 / 4.2).Radius(9)
 		ui.Text(c, card.Title).FontSize(12).TextColor(colText).SingleLine().MaxLines(1)
 		if card.Meta != "" {
 			ui.Text(c, card.Meta).FontSize(10).TextColor(colMuted).SingleLine().MaxLines(1)

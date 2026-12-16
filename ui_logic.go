@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -123,10 +124,19 @@ type hotCard struct {
 	Thumb string
 }
 
+var doubanMediumPoster = regexp.MustCompile(
+	`^https://img[0-9]+\.doubanio\.com/view/photo/m_ratio_poster/public/p[0-9]+\.jpg$`,
+)
+
 func hotCards(subjects []douban.Subject) []hotCard {
 	cards := make([]hotCard, 0, len(subjects))
 	for _, s := range subjects {
-		cards = append(cards, hotCard{Title: s.Title, Meta: hotMeta(s), Cover: s.Cover, Thumb: s.Thumb})
+		// The movie chart and older cached feeds only carry the full cover URL.
+		thumb := s.Thumb
+		if thumb == "" && doubanMediumPoster.MatchString(s.Cover) {
+			thumb = strings.Replace(s.Cover, "/m_ratio_poster/", "/s_ratio_poster/", 1)
+		}
+		cards = append(cards, hotCard{Title: s.Title, Meta: hotMeta(s), Cover: s.Cover, Thumb: thumb})
 	}
 	return cards
 }

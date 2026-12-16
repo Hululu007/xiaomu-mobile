@@ -95,7 +95,7 @@ func TestFetchAllCollectionsAndPersistIndependently(t *testing.T) {
 			]}`)
 		default:
 			name := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/rexxar/api/v2/subject_collection/"), "/items")
-			fmt.Fprintf(w, `{"total":10,"subject_collection_items":[{"id":%q,"title":%q,"type":"tv","pic":{"normal":"https://example.com/p.jpg"},"rating":{"value":8.1},"episodes_info":"更新至8集"}]}`, name, name)
+			fmt.Fprintf(w, `{"total":10,"subject_collection_items":[{"id":%q,"title":%q,"type":"tv","pic":{"large":"https://example.com/full.jpg","normal":"https://example.com/p.jpg"},"rating":{"value":8.1},"episodes_info":"更新至8集"}]}`, name, name)
 		}
 	})
 
@@ -121,6 +121,14 @@ func TestFetchAllCollectionsAndPersistIndependently(t *testing.T) {
 		// Windows has no Unix permission bits to check.
 		if runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
 			t.Fatal("cache permissions are too broad")
+		}
+	}
+
+	for _, kind := range []Kind{TV, Show, Animation, Documentary} {
+		chart := c.Cached(kind)
+		if len(chart.Subjects) != 1 || chart.Subjects[0].Thumb != "https://example.com/p.jpg" ||
+			chart.Subjects[0].Cover != "https://example.com/full.jpg" {
+			t.Errorf("%s cached covers: %+v", kind, chart.Subjects)
 		}
 	}
 

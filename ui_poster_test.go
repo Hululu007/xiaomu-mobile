@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -33,13 +34,13 @@ func TestPosterLoadPanicReleasesWaitersAndCapacity(t *testing.T) {
 			})},
 		}
 		const rawURL = "https://example.com/shared.jpg"
-		cache.start(rawURL, "thumbnail", 10, ui.Services{}, nil)
-		cache.start(rawURL, "hero", 20, ui.Services{}, nil)
+		cache.start(posterSource{rawURL: rawURL, key: "thumbnail", maxSide: 10, thumbnail: true}, ui.Services{}, nil)
+		cache.start(posterSource{rawURL: rawURL, key: "hero", maxSide: 20}, ui.Services{}, nil)
 		synctest.Wait()
 		close(release)
 		synctest.Wait()
-		if cache.pending != 0 || len(cache.requests) != 0 {
-			t.Fatalf("after panic: pending=%d, requests=%d", cache.pending, len(cache.requests))
+		if cache.pending != 0 || cache.thumbPending != 0 || len(cache.requests) != 0 {
+			t.Fatalf("after panic: pending=%d, thumbnails=%d, requests=%d", cache.pending, cache.thumbPending, len(cache.requests))
 		}
 	})
 }
@@ -419,4 +420,120 @@ func TestVisiblePostersBeforeScrollMargin(t *testing.T) {
 			t.Error("spare capacity should prefetch the nearby poster")
 		}
 	})
+}
+
+func TestGridThumbnailLoadsWhileDecodersAreBusy(t *testing.T) {
+	var data bytes.Buffer
+	if err := jpeg.Encode(&data, image.NewGray(image.Rect(0, 0, 8, 8)), nil); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		original, slots := posters, posterDecodes
+		t.Cleanup(func() { posters, posterDecodes = original, slots })
+
+		// Occupy all decoders. HTTP requests must still run to completion.
+		posterDecodes = make(chan struct{}, cap(slots))
+		if cap(posterDecodes) != 4 {
+			t.Fatalf("decoder slots = %d, want 4", cap(posterDecodes))
+		}
+		for range 4 {
+			posterDecodes <- struct{}{}
+		}
+		started := make(chan string, 18)
+		posters = &posterCache{
+			entries: map[string]*posterEntry{},
+			client: &http.Client{Transport: posterRoundTripper(func(r *http.Request) (*http.Response, error) {
+				started <- r.URL.Path
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(data.Bytes()))}, nil
+			})},
+		}
+		tt := ui.NewTester(func(c *ui.Context) {
+			for i := range 18 {
+				card := hotCard{Cover: "https://example.com/full/" + itoa(i)}
+				if i < 13 {
+					card.Thumb = "https://example.com/thumb/" + itoa(i)
+				}
+				posterCell(c.Key(i), card).Absolute().Top(0).Left(0).Width(12)
+			}
+		}, 32, 32)
+		synctest.Wait()
+		if len(started) != 16 || posters.thumbPending != 12 || posters.pending != 4 || posters.recent.Len() != 0 {
+			t.Errorf("requests=%d, thumbnails=%d, other=%d, decoded=%d",
+				len(started), posters.thumbPending, posters.pending, posters.recent.Len())
+		}
+
+		for range 4 {
+			<-posterDecodes
+		}
+		synctest.Wait()
+		tt.Frame()
+		synctest.Wait()
+		if len(started) != 18 || posters.recent.Len() != 18 || len(posterDecodes) != 0 {
+			t.Fatalf("requests=%d, loaded=%d, busy decoders=%d", len(started), posters.recent.Len(), len(posterDecodes))
+		}
+	})
+}
+
+func TestDoubanPosterHTMLFallback(t *testing.T) {
+	const base = "https://img9.doubanio.com"
+	const small = "/view/photo/s_ratio_poster/public/p123.jpg"
+	const large = "/view/photo/m_ratio_poster/public/p123.jpg"
+	html := []byte("<html>not a poster</html>")
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, image.NewGray(image.Rect(0, 0, 8, 8)), nil); err != nil {
+		t.Fatal(err)
+	}
+	picture := buf.Bytes()
+	for _, tc := range []struct {
+		name, url     string
+		first, second []byte
+		wantOK        bool
+	}{
+		{"thumbnail", base + small, html, picture, true},
+		{"detail", base + large, html, picture, true},
+		{"original works", base + small, picture, nil, true},
+		{"both fail", base + small, html, html, false},
+		{"broken JPEG", base + small, picture[:8], nil, false},
+		{"another host", "https://example.com" + small, html, nil, false},
+		{"other artwork", base + "/other.jpg", html, nil, false},
+		{"query", base + small + "?token=example", html, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := []string{tc.url}
+			if tc.second != nil {
+				want = append(want, "https://img3.doubanio.com"+strings.TrimPrefix(tc.url, base))
+			}
+			calls := 0
+			cache := &posterCache{diskDir: t.TempDir()}
+			cache.client = &http.Client{Transport: posterRoundTripper(func(r *http.Request) (*http.Response, error) {
+				if calls >= len(want) || r.URL.String() != want[calls] {
+					t.Fatalf("unexpected request %d: %s", calls+1, r.URL)
+				}
+				body := tc.first
+				if calls == 1 {
+					body = tc.second
+				}
+				calls++
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body))}, nil
+			})}
+			src, err := cache.download(tc.url, 300)
+			if (err == nil) != tc.wantOK || (src != nil) != tc.wantOK || calls != len(want) {
+				t.Fatalf("requests=%d, decoded=%t, err=%v", calls, src != nil, err)
+			}
+
+			saved := readPosterFile(cache.posterDiskPath(tc.url))
+			if !tc.wantOK {
+				if saved != nil {
+					t.Fatal("failed response was cached")
+				}
+				return
+			}
+			if !bytes.Equal(saved, picture) {
+				t.Fatal("missing JPEG at the original cache key")
+			}
+			if _, err := cache.download(tc.url, 300); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 }

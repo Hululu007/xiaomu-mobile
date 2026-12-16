@@ -335,7 +335,7 @@ func parseCollectionItems(kind Kind, start int, items []collectionItem) []Subjec
 			continue
 		}
 		var cover, thumbnail string
-		if kind == Hot && item.Pic != nil {
+		if item.Pic != nil && kind != ShortDrama && kind != Top250 {
 			thumbnail = strings.TrimSpace(item.Pic.Normal)
 		}
 		switch {

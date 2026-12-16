@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -26,6 +27,12 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/logging"
 )
 
+type posterSource struct {
+	rawURL, key string
+	maxSide     int
+	thumbnail   bool
+}
+
 type posterEntry struct {
 	src     ui.ImageSource
 	recent  *list.Element
@@ -34,13 +41,14 @@ type posterEntry struct {
 }
 
 type posterCache struct {
-	mu       sync.Mutex
-	entries  map[string]*posterEntry
-	client   *http.Client
-	recent   list.List
-	bytes    int
-	pending  int
-	requests map[string]*posterRequest
+	mu           sync.Mutex
+	entries      map[string]*posterEntry
+	client       *http.Client
+	recent       list.List
+	bytes        int
+	pending      int
+	thumbPending int
+	requests     map[string]*posterRequest
 
 	// UI thread only. Defer nearby covers until all visible ones have been considered.
 	prefetch []func()
@@ -67,30 +75,36 @@ const (
 	posterCacheMaxBytes   = 32 << 20
 	posterPrefetchMargin  = 120
 	posterMaxLoads        = 4
+	thumbnailMaxLoads     = 12
+	posterMaxDecodes      = 4
 	posterRetryDelay      = 5 * time.Second
 )
 
 // posterImage renders the cover at rawURL, or a placeholder box while
 // it loads (or after it failed). maxSide bounds the decoded bitmap.
 func posterImage(c *ui.Context, rawURL string, maxSide int) ui.Element {
-	return cachedPosterImage(c, rawURL, rawURL, maxSide)
+	return posterImageWith(c, rawURL, rawURL, maxSide, nil)
 }
 
 // Keep the hero's decode separate from thumbnails of the same URL.
 func largePosterImage(c *ui.Context, rawURL string) ui.Element {
-	return cachedPosterImage(c, rawURL, "detail:"+rawURL, 1080)
-}
-
-func cachedPosterImage(c *ui.Context, rawURL, key string, maxSide int) ui.Element {
-	return posterImageWith(c, rawURL, key, maxSide, nil)
+	return posterImageWith(c, rawURL, "detail:"+rawURL, 1080, nil)
 }
 
 // load, when supplied, keeps authenticated artwork in the memory cache only.
 func posterImageWith(c *ui.Context, rawURL, key string, maxSide int, load func() (ui.ImageSource, error)) ui.Element {
-	return posterImageFit(c, rawURL, key, maxSide, ui.Cover, nil, load)
+	source := posterSource{rawURL: rawURL, key: key, maxSide: maxSide}
+	return posterImageFit(c, source, ui.Cover, nil, load)
 }
 
-func posterImageFit(c *ui.Context, rawURL, key string, maxSide int, fit ui.Fit, fallback ui.ImageSource, load func() (ui.ImageSource, error)) ui.Element {
+func posterImageFit(
+	c *ui.Context,
+	source posterSource,
+	fit ui.Fit,
+	fallback ui.ImageSource,
+	load func() (ui.ImageSource, error),
+) ui.Element {
+	rawURL, key := source.rawURL, source.key
 	if rawURL == "" {
 		if fallback != nil {
 			return ui.Image(c, fallback).Fit(fit).Role(ui.RoleImage)
@@ -144,15 +158,15 @@ func posterImageFit(c *ui.Context, rawURL, key string, maxSide int, fit ui.Fit, 
 			c.After(wait)
 			return picture
 		}
-		*retried = posters.start(rawURL, key, maxSide, window, load)
+		*retried = posters.start(source, window, load)
 		return picture
 	}
 
 	if picture.InView() {
-		posters.start(rawURL, key, maxSide, window, load)
+		posters.start(source, window, load)
 	} else if picture.InViewMargin(posterPrefetchMargin) {
 		posters.prefetch = append(posters.prefetch, func() {
-			posters.start(rawURL, key, maxSide, window, load)
+			posters.start(source, window, load)
 		})
 	}
 	return picture
@@ -168,8 +182,7 @@ func (p *posterCache) prefetchNearby() {
 }
 
 func (p *posterCache) start(
-	rawURL, key string,
-	maxSide int,
+	source posterSource,
 	window ui.Services,
 	load func() (ui.ImageSource, error),
 ) bool {
@@ -177,10 +190,15 @@ func (p *posterCache) start(
 	defer p.mu.Unlock()
 	// Completion redraws the view. Admit in display order on that frame
 	// instead of queuing work for covers that may have scrolled away.
-	if p.pending >= posterMaxLoads {
+	pending, limit := &p.pending, posterMaxLoads
+	if source.thumbnail {
+		pending, limit = &p.thumbPending, thumbnailMaxLoads
+	}
+	if *pending >= limit {
 		return false
 	}
-	entry := p.entries[key]
+
+	entry := p.entries[source.key]
 	if entry != nil {
 		if entry.retryAt.IsZero() || time.Now().Before(entry.retryAt) {
 			return false
@@ -188,37 +206,42 @@ func (p *posterCache) start(
 		p.recent.Remove(entry.recent)
 	}
 
-	p.entries[key] = &posterEntry{}
-	p.pending++
-	go logging.Guard("fetchPoster", func() { p.fetch(rawURL, key, maxSide, window, load) })
+	p.entries[source.key] = &posterEntry{}
+	*pending++
+	go logging.Guard("fetchPoster", func() { p.fetch(source, window, load) })
 	return true
 }
 
-func (p *posterCache) fetch(rawURL, key string, maxSide int, window ui.Services, load func() (ui.ImageSource, error)) {
+func (p *posterCache) fetch(source posterSource, window ui.Services, load func() (ui.ImageSource, error)) {
 	var src ui.ImageSource
 	var err error
 	defer func() {
-		p.finish(key, src, err != nil)
+		p.finish(source, src, err != nil)
 		window.Invalidate()
 	}()
 	if load == nil {
-		src, err = p.download(rawURL, maxSide)
+		src, err = p.download(source.rawURL, source.maxSide)
 	} else {
 		src, err = load()
 	}
 	if err != nil {
 		attrs := []slog.Attr{logging.Err(err)}
-		if u, perr := url.Parse(rawURL); perr == nil {
+		if u, perr := url.Parse(source.rawURL); perr == nil {
 			attrs = append(attrs, logging.URL(u))
 		}
 		logging.Warn(context.Background(), "poster load failed", attrs...)
 	}
 }
 
-func (p *posterCache) finish(key string, src ui.ImageSource, failed bool) {
+func (p *posterCache) finish(source posterSource, src ui.ImageSource, failed bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.pending--
+	if source.thumbnail {
+		p.thumbPending--
+	} else {
+		p.pending--
+	}
+	key := source.key
 	if e := p.entries[key]; e != nil {
 		e.src = src
 		if failed {
@@ -269,6 +292,10 @@ func (p *posterCache) download(rawURL string, maxSide int) (ui.ImageSource, erro
 	return src, err
 }
 
+var doubanPublicPoster = regexp.MustCompile(
+	`^https://img9\.doubanio\.com/view/photo/[sm]_ratio_poster/public/p[0-9]+\.jpg$`,
+)
+
 func (p *posterCache) loadPoster(rawURL string, maxSide int) ([]byte, ui.ImageSource, error) {
 	path := p.posterDiskPath(rawURL)
 	if data := readPosterFile(path); data != nil {
@@ -281,6 +308,16 @@ func (p *posterCache) loadPoster(rawURL string, maxSide int) ([]byte, ui.ImageSo
 		return nil, nil, err
 	}
 	src, err := decodePoster(data, maxSide)
+	// img9 sometimes serves an HTML page with HTTP 200. Keep the original cache key.
+	if err != nil && doubanPublicPoster.MatchString(rawURL) &&
+		strings.HasPrefix(http.DetectContentType(data), "text/html") {
+		alternate := strings.Replace(rawURL, "img9.", "img3.", 1)
+		data, expires, err = p.fetchPosterBytes(alternate)
+		if err != nil {
+			return nil, nil, err
+		}
+		src, err = decodePoster(data, maxSide)
+	}
 	if err == nil && path != "" && !expires.IsZero() {
 		p.savePosterFile(path, data, expires)
 	}
@@ -318,7 +355,13 @@ func (p *posterCache) fetchPosterBytes(rawURL string) ([]byte, time.Time, error)
 	return data, posterExpiry(resp.Header, time.Now()), nil
 }
 
+// Bound pixel buffers across both download pools, including disk cache hits.
+var posterDecodes = make(chan struct{}, posterMaxDecodes)
+
 func decodePoster(data []byte, maxSide int) (ui.ImageSource, error) {
+	posterDecodes <- struct{}{}
+	defer func() { <-posterDecodes }()
+
 	if maxSide <= 0 {
 		maxSide = 450
 	}
