@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -113,21 +111,20 @@ func TestSessionRoutingHeadersRefreshAndHLS(t *testing.T) {
 	}
 }
 
-func TestSessionRangePrefetchIntegrityAndSeek(t *testing.T) {
-	payload := make([]byte, 3*1024*1024+12345) // > 3 MiB across 4 prefetch chunks
+func TestSessionPlayerRangesAndSeek(t *testing.T) {
+	payload := make([]byte, 3*1024*1024+12345)
 	_, _ = rand.Read(payload)
 
-	var rangeRequests atomic.Int32
+	var requests atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
 		if r.Header.Get("Cookie") != "token=ok" {
 			http.Error(w, "unauthorized", http.StatusForbidden)
 			return
 		}
-		if r.Header.Get("Range") != "" {
-			rangeRequests.Add(1)
-		}
+		w.Header().Set("ETag", `"v1"`)
 		w.Header().Set("Content-Type", "video/mp4")
-		http.ServeContent(w, r, "movie.mp4", time.Unix(0, 0), bytes.NewReader(payload))
+		http.ServeContent(w, r, "movie.mp4", time.Unix(100, 0), bytes.NewReader(payload))
 	}))
 	defer upstream.Close()
 
@@ -141,10 +138,9 @@ func TestSessionRangePrefetchIntegrityAndSeek(t *testing.T) {
 		URL:      upstream.URL + "/movie.mp4",
 		Headers:  map[string]string{"Cookie": "token=ok"},
 		Filename: "4K原画.mp4",
-		Prefetch: true,
 	})
 
-	// 1. Full stream via concurrent range prefetch.
+	// The player owns prefetch. One request here must stay one upstream read.
 	resp, err := http.Get(localURL)
 	if err != nil {
 		t.Fatal(err)
@@ -154,34 +150,43 @@ func TestSessionRangePrefetchIntegrityAndSeek(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.StatusCode != http.StatusOK || !bytes.Equal(got, payload) {
-		t.Fatalf("full prefetch mismatch: status=%d len=%d want=%d", resp.StatusCode, len(got), len(payload))
-	}
-	if rangeRequests.Load() < 3 {
-		t.Fatalf("expected multi-chunk range prefetch requests, got %d", rangeRequests.Load())
+	if resp.StatusCode != http.StatusOK || !bytes.Equal(got, payload) || resp.Header.Get("ETag") != `"v1"` || resp.Header.Get("Last-Modified") == "" {
+		t.Fatalf("full stream: status=%d len=%d tag=%q modified=%q", resp.StatusCode, len(got), resp.Header.Get("ETag"), resp.Header.Get("Last-Modified"))
 	}
 
-	// 2. Mid-file range seek spanning multiple chunks.
+	// A changed validator must return the full new representation so the
+	// player can reject it instead of joining bytes from different files.
 	req, _ := http.NewRequest(http.MethodGet, localURL, nil)
 	req.Header.Set("Range", "bytes=1500000-")
-	resp2, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct {
+		tag    string
+		status int
+		want   []byte
+	}{
+		{`"v1"`, http.StatusPartialContent, payload[1500000:]},
+		{`"old"`, http.StatusOK, payload},
+	} {
+		req.Header.Set("If-Range", tc.tag)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != tc.status || !bytes.Equal(got, tc.want) {
+			t.Fatalf("If-Range %s: status=%d len=%d err=%v, want %d and %d bytes", tc.tag, resp.StatusCode, len(got), err, tc.status, len(tc.want))
+		}
 	}
-	got2, err := io.ReadAll(resp2.Body)
-	resp2.Body.Close()
-	if err != nil {
-		t.Fatal(err)
+	if got := requests.Load(); got != 3 {
+		t.Fatalf("three player reads produced %d upstream requests", got)
 	}
-	if resp2.StatusCode != http.StatusPartialContent || !bytes.Equal(got2, payload[1500000:]) {
-		t.Fatalf("seek prefetch mismatch: status=%d len=%d want=%d", resp2.StatusCode, len(got2), len(payload)-1500000)
-	}
-	if got, ok := p.SessionBytesDownloaded(id); !ok || got != int64(len(payload)+len(got2)) {
-		t.Fatalf("counted %d bytes, want %d across the concurrent range requests", got, len(payload)+len(got2))
+	want := int64(2*len(payload) + len(payload[1500000:]))
+	if got, ok := p.SessionBytesDownloaded(id); !ok || got != want {
+		t.Fatalf("counted %d bytes, want %d across the player requests", got, want)
 	}
 }
 
-func TestPreviewBypassesPrefetchAndCachesVODPlaylist(t *testing.T) {
+func TestPreviewExcludesDownloadBytesAndCachesVODPlaylist(t *testing.T) {
 	const vodPlaylist = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nseg0.ts\n#EXT-X-ENDLIST\n"
 	payload := make([]byte, 2*1024*1024+4096)
 	_, _ = rand.Read(payload)
@@ -213,12 +218,10 @@ func TestPreviewBypassesPrefetchAndCachesVODPlaylist(t *testing.T) {
 	}
 	defer p.Close()
 
-	// 1. Preview request (?preview=1) on a prefetch-enabled MP4 session bypasses
-	// multi-chunk prefetch and issues only a single direct upstream request.
+	// 1. Preview requests do not contribute to the playback download meter.
 	mp4ID, mp4URL := p.RegisterSession(SessionConfig{
 		URL:      upstream.URL + "/movie.mp4",
 		Filename: "movie.mp4",
-		Prefetch: true,
 	})
 	resp, err := http.Get(mp4URL + "?preview=1")
 	if err != nil {
@@ -230,7 +233,7 @@ func TestPreviewBypassesPrefetchAndCachesVODPlaylist(t *testing.T) {
 		t.Fatalf("preview direct stream failed: status=%d err=%v len=%d", resp.StatusCode, err, len(body))
 	}
 	if got := mp4Reqs.Load(); got != 1 {
-		t.Fatalf("preview request unexpectedly triggered prefetch chunks: upstream requests=%d, want 1", got)
+		t.Fatalf("preview upstream requests=%d, want 1", got)
 	}
 
 	// 2. VOD playlist (#EXT-X-ENDLIST) is cached across main + preview requests
@@ -276,14 +279,16 @@ func TestPreviewBypassesPrefetchAndCachesVODPlaylist(t *testing.T) {
 	}
 }
 
-func TestPrefetchWorkerPanicEndsStream(t *testing.T) {
-	payload := make([]byte, 2*prefetchChunkSize)
+func TestPlayerRangeCancellationStopsUpstream(t *testing.T) {
+	canceled := make(chan struct{})
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Range") != fmt.Sprintf("bytes=0-%d", prefetchChunkSize-1) {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		http.ServeContent(w, r, "movie.mp4", time.Time{}, bytes.NewReader(payload))
+		w.Header().Set("Content-Length", "1048576")
+		w.Header().Set("Content-Range", "bytes 1048576-2097151/4194304")
+		w.WriteHeader(http.StatusPartialContent)
+		w.Write(make([]byte, 32<<10))
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+		close(canceled)
 	}))
 	defer upstream.Close()
 
@@ -292,20 +297,18 @@ func TestPrefetchWorkerPanicEndsStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.Close()
-	_, local := p.RegisterSession(SessionConfig{
-		URL: upstream.URL + "/movie.mp4", Prefetch: true,
-		Refresh: func(context.Context) (string, map[string]string, error) {
-			panic("refresh failed")
-		},
-	})
+	_, local := p.RegisterSession(SessionConfig{URL: upstream.URL + "/movie.mp4"})
+	req, _ := http.NewRequest(http.MethodGet, local, nil)
+	req.Header.Set("Range", "bytes=1048576-2097151")
 	client := &http.Client{Timeout: 3 * time.Second}
-	resp, err := client.Get(local)
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
-	n, err := io.Copy(io.Discard, resp.Body)
-	if n != prefetchChunkSize || !errors.Is(err, io.ErrUnexpectedEOF) {
-		t.Fatalf("interrupted stream returned %d bytes, %v", n, err)
+	resp.Body.Close()
+	select {
+	case <-canceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("upstream still serving abandoned player range")
 	}
 }

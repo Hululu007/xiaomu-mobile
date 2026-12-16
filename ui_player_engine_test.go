@@ -19,6 +19,25 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func TestMPVOpenOptions(t *testing.T) {
+	for _, tc := range []struct {
+		name                              string
+		live, online, metered, accelerate bool
+	}{
+		{"VOD", false, true, false, true},
+		{"live", true, true, false, false},
+		{"metered", false, true, true, false},
+		{"unknown network", false, false, false, false},
+	} {
+		for _, autoplay := range []bool{false, true} {
+			opts := mpvOpenOptions(autoplay, tc.live, mygo.NetworkStatus{Online: tc.online, Metered: tc.metered})
+			if opts.Paused == autoplay || opts.NetworkAcceleration != tc.accelerate {
+				t.Errorf("%s autoplay=%v: paused=%v acceleration=%v", tc.name, autoplay, opts.Paused, opts.NetworkAcceleration)
+			}
+		}
+	}
+}
+
 func TestMPVPlaybackState(t *testing.T) {
 	for _, tc := range []struct {
 		state                 mpv.State
@@ -113,6 +132,7 @@ type testVideoEngine struct {
 	views  int
 	notify func(videoplayer.State)
 	seek   time.Duration
+	seeks  int
 	closed bool
 }
 
@@ -263,8 +283,69 @@ func TestPlayerProgressAndControlsKeepVideoMounted(t *testing.T) {
 }
 
 func (v *testVideoEngine) OnState(fn func(videoplayer.State)) { v.notify = fn }
-func (v *testVideoEngine) Seek(pos time.Duration)             { v.seek = pos }
+func (v *testVideoEngine) Seek(pos time.Duration)             { v.seek, v.seeks = pos, v.seeks+1 }
 func (v *testVideoEngine) Destroy()                           { v.closed = true }
+
+func TestPlayerSliderCommitsOnRelease(t *testing.T) {
+	p := &playerState{rate: 1, releaseAwake: func() {}}
+	s := &shell{player: p}
+	engine := &testVideoEngine{}
+	s.attachEngine(p, engine, true)
+	defer s.teardownEngine(p)
+	state := videoplayer.State{Ready: true, Playing: true, Duration: time.Minute}
+	engine.notify(state)
+	tt := ui.NewTester(func() {
+		p.controlsUntil = ui.Current().Now().Add(time.Second)
+		s.view()
+	}, 390, 844)
+	r, ok := tt.Find("播放进度")
+	if !ok {
+		t.Fatal("missing progress slider")
+	}
+	at := func(f float32) ui.Point {
+		return ui.Point{X: r.X + 7 + (r.W-14)*f, Y: r.Y + r.H/2}
+	}
+
+	tt.FingerDown(at(0.1))
+	for i := 1; i <= 12; i++ {
+		tt.FingerMove(at(float32(i) / 24))
+	}
+	if engine.seeks != 0 {
+		t.Fatalf("drag issued %d seeks before release", engine.seeks)
+	}
+	preview := p.seekValue.Peek()
+	// Neither native progress nor the controls timer may steal the drag.
+	state.Position = 5 * time.Second
+	engine.notify(state)
+	tt.Advance(1100 * time.Millisecond)
+	if p.seekValue == nil || p.seekValue.Peek() != preview || preview < 29 || preview > 31 {
+		t.Fatalf("lost drag preview: %v", tt.Texts())
+	}
+	tt.FingerUp(at(0.75))
+	if engine.seeks != 1 || (engine.seek-45*time.Second).Abs() > time.Second {
+		t.Fatalf("release issued %d seeks, last %v, want one at 45s", engine.seeks, engine.seek)
+	}
+
+	tt.FingerDown(at(0.2))
+	state.Position = 46 * time.Second
+	engine.notify(state)
+	tt.FingerCancel()
+	if engine.seeks != 1 || !tt.HasText("0:46/1:00") {
+		t.Fatalf("cancel: seeks=%d texts=%v, want unchanged count and latest progress", engine.seeks, tt.Texts())
+	}
+	tt.FingerDown(at(0.25))
+	tt.FingerUp(at(0.25))
+	if engine.seeks != 2 || (engine.seek-15*time.Second).Abs() > time.Second {
+		t.Fatalf("tap: seeks=%d last=%v, want second seek at 15s", engine.seeks, engine.seek)
+	}
+	if err := tt.Focus("播放进度"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(0, ui.KeyHome)
+	if engine.seeks != 3 || engine.seek != 0 {
+		t.Fatalf("Home: seeks=%d last=%v, want third seek at zero", engine.seeks, engine.seek)
+	}
+}
 
 func TestPlayerEngineResumeAndLateCallbacks(t *testing.T) {
 	p := &playerState{startPos: 21}

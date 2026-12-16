@@ -316,8 +316,8 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// A rewritten playlist has different byte offsets from its upstream.
 	// Fetch it whole; segment and MP4 byte ranges still pass through.
-	if rg := r.Header.Get("Range"); rg != "" && !playlist("", u.Path) {
-		req.Header.Set("Range", rg)
+	if !playlist("", u.Path) {
+		forwardRange(req.Header, r.Header)
 	}
 	resp, err := p.doWithTimeout(req, reqLimit)
 	if err != nil {
@@ -420,8 +420,9 @@ func (p *Proxy) writePlaylistWith(w http.ResponseWriter, resp *http.Response, pl
 			ctx = context.WithValue(ctx, sessionHeadersKey{}, sessHeaders)
 		}
 		req := resp.Request.Clone(ctx)
-		req.Header.Del("Range")
 		applyMap(req, sessHeaders)
+		req.Header.Del("Range")
+		req.Header.Del("If-Range")
 		httpx.DrainAndClose(resp.Body)
 		full, err := p.doWithTimeout(req, timeoutLimit)
 		if err != nil {
@@ -468,10 +469,22 @@ func playlist(ct, pth string) bool {
 	return strings.Contains(lct, "mpegurl") || strings.Contains(lct, "m3u8") || strings.HasSuffix(lp, ".m3u8")
 }
 
+// The player's range window must validate every part against the same
+// representation. Keep its conditional reads intact through the proxy.
+func forwardRange(dst, src http.Header) {
+	if rg := src.Get("Range"); rg != "" {
+		dst.Set("Range", rg)
+		if validator := src.Get("If-Range"); validator != "" {
+			dst.Set("If-Range", validator)
+		}
+	}
+}
+
 func copyMediaHeaders(dst, src http.Header) {
-	for _, k := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"} {
-		if v := src.Get(k); v != "" {
-			dst.Set(k, v)
+	for _, k := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges",
+		"ETag", "Last-Modified", "Content-Encoding", "Retry-After"} {
+		for _, v := range src.Values(k) {
+			dst.Add(k, v)
 		}
 	}
 }

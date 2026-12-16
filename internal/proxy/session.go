@@ -17,12 +17,11 @@ import (
 )
 
 // SessionConfig configures an isolated loopback stream endpoint (/s/<id>/<filename>)
-// with its own headers, optional range-prefetch acceleration and URL refresh callback.
+// with its own headers and optional URL refresh callback.
 type SessionConfig struct {
 	URL      string
 	Headers  map[string]string
 	Filename string
-	Prefetch bool
 	Refresh  func(ctx context.Context) (string, map[string]string, error)
 }
 
@@ -69,7 +68,6 @@ type proxySession struct {
 	headers       map[string]string
 	boundOrigin   string
 	filename      string
-	prefetch      bool
 	refresh       func(ctx context.Context) (string, map[string]string, error)
 	lastRefreshed time.Time
 	downloaded    atomic.Int64
@@ -88,7 +86,6 @@ func (p *Proxy) RegisterSession(cfg SessionConfig) (id, localURL string) {
 		headers:     clone(cfg.Headers),
 		boundOrigin: originOf(cfg.URL),
 		filename:    name,
-		prefetch:    cfg.Prefetch,
 		refresh:     cfg.Refresh,
 	}
 	p.mu.Lock()
@@ -204,14 +201,10 @@ func (p *Proxy) serveSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	isHLSPath := playlist("", u.Path) || playlist("", sess.filename)
-	if r.Method == http.MethodGet && sess.prefetch && !isSub && !isHLSPath && !isPreview {
-		if p.servePrefetch(w, r, sess, target, headers) {
-			return
-		}
-	}
-
-	resp, err := p.doSessionRequestWithTimeout(r.Context(), r.Method, target, headers, r.Header.Get("Range"), isHLSPath, reqLimit)
+	// Only the root inherits the session filename. Its HLS children can
+	// be nested playlists or byte ranges within a shared media file.
+	rootPlaylist := !isSub && playlist("", sess.filename)
+	resp, err := p.doSessionRequest(r, target, headers, rootPlaylist, reqLimit)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return
@@ -225,7 +218,7 @@ func (p *Proxy) serveSession(w http.ResponseWriter, r *http.Request) {
 			p.invalidatePlaylistsLocked("s:" + id + "|")
 			p.mu.Unlock()
 			httpx.DrainAndClose(resp.Body)
-			resp, err = p.doSessionRequestWithTimeout(r.Context(), r.Method, newURL, newHdr, r.Header.Get("Range"), isHLSPath, reqLimit)
+			resp, err = p.doSessionRequest(r, newURL, newHdr, rootPlaylist, reqLimit)
 			if err != nil {
 				if errors.Is(err, context.Canceled) {
 					return
@@ -243,19 +236,15 @@ func (p *Proxy) serveSession(w http.ResponseWriter, r *http.Request) {
 	p.writeMediaResponse(w, r, resp, u, cacheKey, headers, true, wrapSub, reqLimit)
 }
 
-func (p *Proxy) doSessionRequest(ctx context.Context, method, target string, bh boundHeaders, rangeHdr string, isHLS bool) (*http.Response, error) {
-	return p.doSessionRequestWithTimeout(ctx, method, target, bh, rangeHdr, isHLS, 0)
-}
-
-func (p *Proxy) doSessionRequestWithTimeout(ctx context.Context, method, target string, bh boundHeaders, rangeHdr string, isHLS bool, timeoutLimit time.Duration) (*http.Response, error) {
-	reqCtx := context.WithValue(ctx, sessionHeadersKey{}, bh)
-	req, err := http.NewRequestWithContext(reqCtx, method, target, nil)
+func (p *Proxy) doSessionRequest(r *http.Request, target string, bh boundHeaders, rootPlaylist bool, timeoutLimit time.Duration) (*http.Response, error) {
+	reqCtx := context.WithValue(r.Context(), sessionHeadersKey{}, bh)
+	req, err := http.NewRequestWithContext(reqCtx, r.Method, target, nil)
 	if err != nil {
 		return nil, err
 	}
 	applyMap(req, bh)
-	if rangeHdr != "" && !isHLS {
-		req.Header.Set("Range", rangeHdr)
+	if !rootPlaylist && !playlist("", req.URL.Path) {
+		forwardRange(req.Header, r.Header)
 	}
 	return p.doWithTimeout(req, timeoutLimit)
 }

@@ -256,7 +256,7 @@ func (s *Service) openResolved(play catalog.Playback) (*Opened, error) {
 	idx := -1
 	var streams []catalog.Stream
 	if stream, i, ok := pickStream(play, s.quality); ok {
-		cfg = proxy.SessionConfig{URL: stream.URL, Headers: stream.Headers, Filename: stream.Filename, Prefetch: !stream.IsHLS}
+		cfg = proxy.SessionConfig{URL: stream.URL, Headers: stream.Headers, Filename: stream.Filename}
 		idx, streams = i, play.Streams
 	}
 	if err := checkMediaURL(cfg.URL); err != nil {
