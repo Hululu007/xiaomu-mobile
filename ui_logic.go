@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/douban"
 	"github.com/arixbit/xiaomu-mobile/internal/iptv"
 	"github.com/arixbit/xiaomu-mobile/internal/library"
+	"github.com/arixbit/xiaomu-mobile/internal/pan"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
 )
 
@@ -553,21 +555,41 @@ func episodeIndexByName(eps []catalog.Episode, name string) int {
 			return i
 		}
 	}
-	want := episodeNumberOf(name)
+	season, want := episodeNumbers(name)
 	if want <= 0 {
 		return -1
 	}
+	fallback := -1
 	for i, ep := range eps {
-		if episodeNumberOf(ep.Name) == want {
+		s, n := episodeNumbers(ep.Name)
+		if n != want {
+			continue
+		}
+		if s == season {
 			return i
 		}
+		if fallback < 0 && (s < 0 || season < 0) {
+			fallback = i
+		}
 	}
-	return -1
+	return fallback
 }
 
-// episodeNumberOf extracts the first number in an episode name
-// ("第03集" → 3, "EP12" → 12); 0 when there is none.
+var seasonEpisodePattern = regexp.MustCompile(`(?i)S([0-9]{1,3})E([0-9]{1,4})`)
+
 func episodeNumberOf(name string) int {
+	_, n := episodeNumbers(name)
+	return n
+}
+
+// Drive filenames often put the year or resolution before S01E02.
+// A season of -1 means the source only supplied an episode number.
+func episodeNumbers(name string) (season, episode int) {
+	if m := seasonEpisodePattern.FindStringSubmatch(name); m != nil {
+		season, _ = strconv.Atoi(m[1])
+		episode, _ = strconv.Atoi(m[2])
+		return season, episode
+	}
 	n := 0
 	seen := false
 	for _, r := range name {
@@ -580,7 +602,7 @@ func episodeNumberOf(name string) int {
 			break
 		}
 	}
-	return n
+	return -1, n
 }
 
 func episodeChipLabel(name string) string {
@@ -666,6 +688,9 @@ func playButtonLabel(episodeName string, episodeIndex int, isResume bool) string
 func classifiedErrorText(err error, fallback string) string {
 	if err == nil {
 		return ""
+	}
+	if p, ok := pan.AuthRequiredProvider(err); ok && p.Supported() {
+		return "请到「设置 → 网盘账号」检查" + p.Label() + "授权"
 	}
 	var failure *library.Failure
 	if errors.As(err, &failure) {

@@ -49,8 +49,24 @@ func landscapeEpisodeRowWidth() float32 {
 
 func episodeNames(eps []catalog.Episode) []string {
 	names := make([]string, len(eps))
+	// Shorten drive filenames only for display. Keep the original names
+	// for history and for distinguishing two cuts of the same episode.
+	first := make(map[string]int)
 	for i, ep := range eps {
 		names[i] = ep.Name
+		if !strings.HasPrefix(ep.ID, "pan://") {
+			continue
+		}
+		label := strings.ToUpper(seasonEpisodePattern.FindString(ep.Name))
+		if label == "" {
+			continue
+		}
+		if j, exists := first[label]; exists {
+			names[j] = eps[j].Name
+			continue
+		}
+		first[label] = i
+		names[i] = label
 	}
 	return names
 }

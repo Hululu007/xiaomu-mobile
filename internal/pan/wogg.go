@@ -3,6 +3,7 @@ package pan
 import (
 	"context"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -21,24 +22,10 @@ import (
 	"golang.org/x/net/html/charset"
 )
 
-// WebSiteURL extracts a plaintext site root URL from a $$$-delimited or JSON ext
-// used by open pan web spiders (such as csp_Wogg, csp_Wobg, csp_Wo4k, csp_Panta).
+// WebSiteURL returns the first configured pan site root.
 func WebSiteURL(ext string) string {
-	ext = strings.TrimSpace(ext)
-	if ext == "" {
-		return ""
-	}
-	for _, part := range strings.Split(ext, "$$$") {
-		p := strings.TrimSpace(part)
-		u, err := url.Parse(p)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			continue
-		}
-		lower := strings.ToLower(u.Path)
-		if strings.HasSuffix(lower, ".json") || strings.HasSuffix(lower, ".txt") || strings.HasSuffix(lower, ".js") {
-			continue
-		}
-		return strings.TrimRight(u.String(), "/")
+	if roots := config.PanWebURLs(ext); len(roots) > 0 {
+		return roots[0]
 	}
 	return ""
 }
@@ -47,6 +34,7 @@ func WebSiteURL(ext string) string {
 // whose detail pages publish cloud-drive share links, then delegates playback to pan.
 type WebSiteSession struct {
 	baseURL string
+	roots   []string
 	client  *http.Client
 	home    catalog.Page
 	cats    []catalog.Category
@@ -60,15 +48,52 @@ var (
 // OpenWebSiteContent creates a lightweight session for search or detail without
 // fetching the homepage first.
 func OpenWebSiteContent(site config.Site) (*WebSiteSession, error) {
-	base := WebSiteURL(site.Ext)
-	if base == "" {
+	roots := config.PanWebURLs(site.Ext)
+	if len(roots) == 0 {
 		return nil, fmt.Errorf("此网盘站点未提供明文网址，需要专用 Android 爬虫")
 	}
 	jar, _ := cookiejar.New(nil)
 	return &WebSiteSession{
-		baseURL: base,
+		baseURL: roots[0],
+		roots:   roots,
 		client:  httpx.NewClientWithJar(15*time.Second, jar),
 	}, nil
+}
+
+// Try mirrors in order, reserving time for the next one if a host stalls.
+// Each attempt has its own base URL so concurrent search requests keep
+// the correct Referer even as the next mirror starts.
+func (s *WebSiteSession) tryMirrors(ctx context.Context, load func(context.Context, *WebSiteSession) (bool, error)) error {
+	var lastErr error
+	var empty bool
+	for i, root := range s.roots {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		mirror := *s
+		mirror.baseURL = root
+		var found bool
+		var err error
+		if deadline, ok := ctx.Deadline(); ok && i+1 < len(s.roots) {
+			attempt, cancel := context.WithTimeout(ctx, time.Until(deadline)/2)
+			found, err = load(attempt, &mirror)
+			cancel()
+		} else {
+			found, err = load(ctx, &mirror)
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if found {
+			return nil
+		}
+		empty = empty || err == nil
+		lastErr = err
+	}
+	if empty {
+		return nil
+	}
+	return lastErr
 }
 
 // OpenWebSite opens a plaintext Wogg-style pan site without Android jars.
@@ -77,16 +102,21 @@ func OpenWebSite(ctx context.Context, site config.Site) (*WebSiteSession, []cata
 	if err != nil {
 		return nil, nil, err
 	}
-	doc, finalURL, err := s.fetchDoc(ctx, s.baseURL+"/")
+	err = s.tryMirrors(ctx, func(ctx context.Context, m *WebSiteSession) (bool, error) {
+		doc, finalURL, err := m.fetchDoc(ctx, m.baseURL+"/")
+		if err != nil {
+			return false, err
+		}
+		cats, home := parseWebCategories(doc), parseWebCards(doc, finalURL)
+		if len(home.Videos) == 0 && len(cats) == 0 {
+			return false, fmt.Errorf("网盘站点首页未解析到有效影片")
+		}
+		s.baseURL, s.cats, s.home = m.baseURL, cats, home
+		return true, nil
+	})
 	if err != nil {
 		return nil, nil, err
 	}
-	rawCats := parseWebCategories(doc)
-	s.home = parseWebCards(doc, finalURL)
-	if len(s.home.Videos) == 0 && len(rawCats) == 0 {
-		return nil, nil, fmt.Errorf("网盘站点首页未解析到有效影片")
-	}
-	s.cats = rawCats
 	if len(s.cats) == 0 {
 		s.cats = []catalog.Category{
 			{ID: "1", Name: "电影"},
@@ -264,6 +294,16 @@ func (s *WebSiteSession) Search(ctx context.Context, query string, page int) (ca
 	if trimmed == "" {
 		return catalog.Page{}, nil
 	}
+	var result catalog.Page
+	err := s.tryMirrors(ctx, func(ctx context.Context, m *WebSiteSession) (bool, error) {
+		var err error
+		result, err = m.search(ctx, trimmed, page)
+		return len(result.Videos) > 0, err
+	})
+	return result, err
+}
+
+func (s *WebSiteSession) search(ctx context.Context, trimmed string, page int) (catalog.Page, error) {
 	q := url.PathEscape(trimmed)
 	primary := []string{
 		fmt.Sprintf("%s/index.php/vod/search/page/%d/wd/%s.html", s.baseURL, page, q),
@@ -315,7 +355,15 @@ func (s *WebSiteSession) Search(ctx context.Context, query string, page int) (ca
 	return catalog.Page{}, err
 }
 
-func (s *WebSiteSession) Detail(ctx context.Context, id string) (catalog.Detail, error) {
+func (s WebSiteSession) Detail(ctx context.Context, id string) (catalog.Detail, error) {
+	// Search and detail use separate sessions. The absolute ID retains
+	// the mirror that served the search result.
+	for _, root := range s.roots {
+		if strings.HasPrefix(id, root+"/") {
+			s.baseURL = root
+			break
+		}
+	}
 	target := urljoin.Join(s.baseURL+"/", id)
 	doc, finalURL, err := s.fetchDoc(ctx, target)
 	if err != nil {
@@ -324,7 +372,9 @@ func (s *WebSiteSession) Detail(ctx context.Context, id string) (catalog.Detail,
 	htmlStr, _ := doc.Html()
 	// Also scan anchor hrefs explicitly in case links are split or encoded in attributes.
 	var linkTexts strings.Builder
-	linkTexts.WriteString(htmlStr)
+	// goquery re-escapes quotes in onclick="copy('...')". Without decoding
+	// them the trailing &#39; becomes part of a second, invalid share ID.
+	linkTexts.WriteString(html.UnescapeString(htmlStr))
 	doc.Find("a[href]").Each(func(_ int, a *goquery.Selection) {
 		if h, ok := a.Attr("href"); ok {
 			linkTexts.WriteByte('\n')
