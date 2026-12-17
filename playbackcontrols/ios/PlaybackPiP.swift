@@ -17,12 +17,14 @@ final class PlaybackPiP: NSObject, AVPictureInPictureControllerDelegate, AVPictu
     private var controller: AVPictureInPictureController!
     private var sampleView: PiPSampleView?
     private var paused = false
+    private var playbackRange: CMTimeRange = .invalid
 
-    init?(revision: Int, mpv: Bool) {
+    init?(revision: Int, mpv: Bool, live: Bool) {
         guard AVPictureInPictureController.isPictureInPictureSupported() else { return nil }
         self.revision = revision
         super.init()
         if mpv {
+            if live { playbackRange = CMTimeRange(start: .zero, duration: .positiveInfinity) }
             guard let window = PluginHost.window else { return nil }
             let view = PiPSampleView(frame: window.bounds)
             view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -64,6 +66,20 @@ final class PlaybackPiP: NSObject, AVPictureInPictureControllerDelegate, AVPictu
         if renderer.isReadyForMoreMediaData { renderer.enqueue(sample) }
     }
 
+    func updateTime(position: Double, duration: Double) {
+        guard sampleView != nil, !playbackRange.duration.isPositiveInfinity,
+              duration > 0, duration.isFinite, position.isFinite else { return }
+        // Samples use the host clock. Map the episode's start onto that same clock.
+        let now = CMClockGetTime(CMClockGetHostTimeClock())
+        let offset = CMTime(seconds: min(max(position, 0), duration), preferredTimescale: 1000)
+        let length = CMTime(seconds: duration, preferredTimescale: 1000)
+        let start = now - offset
+        if playbackRange.duration == length, playbackRange.containsTime(now),
+           abs((playbackRange.start - start).seconds) < 0.5 { return }
+        playbackRange = CMTimeRange(start: start, duration: length)
+        controller.invalidatePlaybackState()
+    }
+
     private func notify(_ active: Bool) {
         PluginHost.emit("playbackcontrols", "pictureInPicture", ["revision": revision, "active": active] as [String: Any])
     }
@@ -93,11 +109,19 @@ final class PlaybackPiP: NSObject, AVPictureInPictureControllerDelegate, AVPictu
 
     func pictureInPictureControllerIsPlaybackPaused(_ c: AVPictureInPictureController) -> Bool { paused }
     func pictureInPictureControllerTimeRangeForPlayback(_ c: AVPictureInPictureController) -> CMTimeRange {
-        CMTimeRange(start: .zero, duration: .positiveInfinity)
+        playbackRange
     }
     func pictureInPictureController(_ c: AVPictureInPictureController, didTransitionToRenderSize size: CMVideoDimensions) {}
     func pictureInPictureController(_ c: AVPictureInPictureController, skipByInterval interval: CMTime, completion: @escaping () -> Void) {
         completion()
+    }
+}
+
+@_cdecl("xiaomu_pip_time")
+public func xiaomuPiPTime(_ revision: UInt64, _ position: Double, _ duration: Double) {
+    DispatchQueue.main.async {
+        guard let pip = PlaybackPiP.current, pip.revision == revision else { return }
+        pip.updateTime(position: position, duration: duration)
     }
 }
 

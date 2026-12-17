@@ -82,6 +82,37 @@ func TestPiPSeparateLayer(t *testing.T) {
 	}
 }
 
+func TestPiPOnDemandTimeline(t *testing.T) {
+	s, fallback := playingPiPTest(true)
+	p := s.player
+	p.player = &mpvVideo{}
+	previous := updatePiPTime
+	t.Cleanup(func() { updatePiPTime = previous })
+	var updates int
+	updatePiPTime = func(revision uint64, position, duration time.Duration) {
+		updates++
+		if revision != 1 || position != p.vp.Position || duration != p.vp.Duration {
+			t.Fatalf("unexpected timeline %d %s/%s", revision, position, duration)
+		}
+	}
+	s.syncPiP(p)
+	s.pip.active, s.pip.resigned = true, true
+	p.vp.Position = 42 * time.Second
+	s.syncPiP(p)
+	p.vp.Position, p.vp.Duration = 0, 2*time.Minute
+	s.syncPiP(p)
+	if updates != 3 {
+		t.Fatalf("expected resume, seek and next episode, got %d updates", updates)
+	}
+	p.live = true
+	s.syncPiP(p)
+	p.live, p.player = false, fallback
+	s.syncPiP(p)
+	if updates != 3 {
+		t.Fatal("overrode live or system player timeline")
+	}
+}
+
 func TestPiPRestorePlayer(t *testing.T) {
 	for _, started := range []bool{false, true} {
 		synctest.Test(t, func(t *testing.T) {

@@ -23,6 +23,8 @@ type pictureInPicture struct {
 	pending       context.CancelFunc
 }
 
+var updatePiPTime func(uint64, time.Duration, time.Duration)
+
 func (p *playerState) canEnterPiP() bool {
 	return p != nil && p.player != nil && !p.closing && !p.backgroundPaused &&
 		p.playRequested() && p.vp.Playing && p.vp.Ready && !p.vp.Ended &&
@@ -30,6 +32,12 @@ func (p *playerState) canEnterPiP() bool {
 }
 
 func (s *shell) syncPiP(p *playerState) {
+	// Keep the system timeline current even while PiP owns the display.
+	if updatePiPTime != nil && s.pip.width > 0 && p != nil && !p.live {
+		if _, ok := p.player.(*mpvVideo); ok {
+			updatePiPTime(s.pip.revision, p.vp.Position, p.vp.Duration)
+		}
+	}
 	if s.pip.active || s.pip.resigned {
 		return
 	}
@@ -58,6 +66,11 @@ func (s *shell) configurePiP(p *playerState) {
 	}
 	args := map[string]any{
 		"revision": revision, "enabled": p != nil, "width": width, "height": height, "mpv": video != nil,
+	}
+	if video != nil && s.pip.separateLayer {
+		args["live"] = p.live
+		args["position"] = p.vp.Position.Seconds()
+		args["duration"] = p.vp.Duration.Seconds()
 	}
 	go logging.Guard("configurePiP", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
