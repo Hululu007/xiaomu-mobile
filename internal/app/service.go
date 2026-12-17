@@ -512,7 +512,13 @@ func (s *Service) SetSetting(key string, value any) error {
 	if s.store == nil {
 		return ErrNoStore
 	}
-	return s.store.SetSetting(key, value)
+	if err := s.store.SetSetting(key, value); err != nil {
+		return err
+	}
+	if key == SettingPlaybackQuality {
+		return s.refreshPanQuality()
+	}
+	return nil
 }
 
 // DeleteSetting removes one setting key.
@@ -520,5 +526,11 @@ func (s *Service) DeleteSetting(key string) error {
 	if s.store == nil {
 		return ErrNoStore
 	}
-	return s.store.DeleteSetting(key)
+	if err := s.store.DeleteSetting(key); err != nil {
+		return err
+	}
+	if key == SettingPlaybackQuality {
+		return s.refreshPanQuality()
+	}
+	return nil
 }

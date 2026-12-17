@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
@@ -10,9 +11,149 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/arixbit/xiaomu-mobile/internal/app"
+	"github.com/arixbit/xiaomu-mobile/internal/catalog"
 	"github.com/arixbit/xiaomu-mobile/internal/pan"
 	"github.com/arixbit/xiaomu-mobile/internal/secrets"
+	"github.com/arixbit/xiaomu-mobile/quarklogin"
 )
+
+func TestQuarkLoginFailureText(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{context.Canceled, "已取消登录"},
+		{quarklogin.ErrWindow, "登录窗口未能返回授权，请重新打开"},
+		{&pan.AuthRequiredError{Provider: pan.ProviderQuark, Reason: "private"}, "夸克网盘未接受本次授权，请等官网显示网盘文件后再确认"},
+		{context.DeadlineExceeded, "夸克登录或验证超时，请重试"},
+		{&json.SyntaxError{}, "夸克网盘返回的账号信息无法识别，未保存授权"},
+		{errors.New("private"), "无法连接夸克网盘验证账号，请检查网络后重试"},
+	} {
+		if got := quarkLoginFailure(tc.err); got != tc.want {
+			t.Errorf("got %q, want %q", got, tc.want)
+		}
+	}
+}
+
+func TestQuarkLoginFromPlayer(t *testing.T) {
+	old := quarkWebLogin
+	original := pan.DefaultCredentials()
+	t.Cleanup(func() { quarkWebLogin = old; pan.SetDefaultCredentials(original) })
+	for _, tc := range []struct {
+		name          string
+		loginErr      error
+		switchEpisode bool
+		stillInactive bool
+	}{
+		{name: "authorized"},
+		{name: "cancel", loginErr: context.Canceled},
+		{name: "invalid", loginErr: errors.New("private error")},
+		{name: "episode changed", switchEpisode: true},
+		{name: "still in background", stillInactive: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pan.SetDefaultCredentials(pan.Credentials{})
+			st := secrets.NewMemory()
+			s := fakeShell()
+			s.svc = app.NewService(&app.App{Secrets: st})
+			p := &playerState{epIdx: 1, lineIdx: 1}
+			s.player = p
+			p.detail.Sources = []catalog.Source{{}, {Name: "示例", Episodes: []catalog.Episode{
+				{ID: "first"}, {ID: "selected"},
+			}}}
+			ctx := p.beginPlayerRequest()
+			defer p.cancel()
+			release := make(chan struct{})
+			quarkWebLogin = func(context.Context) (string, error) {
+				<-release
+				return "session=example", tc.loginErr
+			}
+			p.opening = false
+			p.openFailed(&pan.AuthRequiredError{Provider: pan.ProviderQuark})
+			var resumed string
+			tt := ui.NewTester(func() {
+				s.changed = ui.NewSignal(struct{}{})
+				ui.Dynamic(func() {
+					s.changed.Get()
+					s.quarkLoginButton(p, func() {
+						if ep, ok := p.currentEpisode(); ok {
+							resumed = ep.ID
+						}
+					})
+				})
+			}, 390, 220)
+			if err := tt.Click("登录夸克"); err != nil {
+				close(release)
+				t.Fatal(err)
+			}
+			// Opening and closing the Android login Activity pauses the player.
+			s.setPlaybackInactive(true)
+			if !tc.stillInactive {
+				s.setPlaybackInactive(false)
+			}
+			if tc.switchEpisode {
+				p.epIdx = 0
+				p.beginPlayerRequest()
+				defer p.cancel()
+			}
+			close(release)
+			waitForDriveWrite(t, s, tt)
+			authorized := tc.loginErr == nil && !tc.switchEpisode
+			want := authorized && !tc.stillInactive
+			if want && p.backgroundPaused {
+				t.Fatal("the authorized episode will still open paused after login")
+			}
+			if want != (resumed == "selected") || (!want && resumed != "") ||
+				authorized != s.svc.PanProviders()[0].LoggedIn || ctx.Err() != nil && want {
+				t.Fatalf("resumed = %q, authorized = %v", resumed, s.svc.PanProviders()[0].LoggedIn)
+			}
+			if p.openErr == "private error" {
+				t.Fatal("displayed raw login error")
+			}
+		})
+	}
+}
+
+func TestQuarkLoginSettingsAndPlayerEntry(t *testing.T) {
+	prev, creds := quarkWebLogin, pan.DefaultCredentials()
+	t.Cleanup(func() { quarkWebLogin = prev; pan.SetDefaultCredentials(creds) })
+	s := fakeShell()
+	s.svc = app.NewService(&app.App{Secrets: secrets.NewMemory()})
+	s.serversRead, s.tab, s.settings.panOpen = true, tabSettings, true
+	s.settings.pan, s.settings.sheet = s.svc.PanProviders(), setSheetPanLogin
+	quarkWebLogin = func(context.Context) (string, error) { return "session=example", nil }
+	tt := ui.NewTester(s.view, 390, 844)
+	if !tt.HasText("登录夸克") || tt.HasText("保存授权") {
+		t.Fatal("Quark should default to the in-app sign-in")
+	}
+	if err := tt.Click("手动填写 Cookie"); err != nil || !tt.HasText("保存授权") {
+		t.Fatal("lost manual credential fallback")
+	}
+	tt.Key(0, ui.KeyBack)
+	if err := tt.Click("添加授权"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("登录夸克"); err != nil {
+		t.Fatal(err)
+	}
+	waitForDriveWrite(t, s, tt)
+	if s.settings.sheet != setSheetNone || !tt.HasText("移除授权") || !pan.DefaultCredentials().Has(pan.ProviderQuark) {
+		t.Fatal("verified session was not applied to the player and drive list")
+	}
+
+	p := &playerState{}
+	s.player = p
+	p.beginPlayerRequest()
+	defer p.cancel()
+	p.opening = false
+	for _, provider := range []pan.Provider{pan.ProviderQuark, pan.ProviderUC} {
+		p.openFailed(&pan.AuthRequiredError{Provider: provider})
+		stage := ui.NewTester(func() { s.playerStageNotice(p) }, 390, 220)
+		if stage.HasText("登录夸克") != (provider == pan.ProviderQuark) || stage.HasText("重试") != (provider == pan.ProviderUC) {
+			t.Fatalf("wrong login action for %v", provider)
+		}
+	}
+}
 
 func stubPanAuth(t *testing.T, fn func(context.Context, *app.Service, pan.Provider) error) {
 	t.Helper()

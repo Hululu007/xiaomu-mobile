@@ -29,6 +29,7 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/library"
 	"github.com/arixbit/xiaomu-mobile/internal/logging"
 	"github.com/arixbit/xiaomu-mobile/internal/mediaserver"
+	"github.com/arixbit/xiaomu-mobile/internal/pan"
 	"github.com/arixbit/xiaomu-mobile/internal/playback"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
 )
@@ -91,6 +92,8 @@ type playerState struct {
 	episodeCtx   context.Context
 	cancel       context.CancelFunc
 	releaseAwake func()
+
+	needsQuarkLogin bool
 
 	// Chrome.
 	fullscreen         bool
@@ -213,7 +216,24 @@ func (p *playerState) beginPlayerRequest() context.Context {
 	p.cancel = cancel
 	p.opening = true
 	p.openErr = ""
+	p.needsQuarkLogin = false
 	return ctx
+}
+
+func (p *playerState) openFailed(err error) {
+	provider, _ := pan.AuthRequiredProvider(err)
+	p.needsQuarkLogin = provider == pan.ProviderQuark
+	p.openErr = playerErrorText(err)
+	if p.needsQuarkLogin && quarkWebLogin != nil {
+		p.openErr = "登录夸克网盘后继续播放本集"
+		if pan.DefaultCredentials().Has(provider) {
+			p.openErr = "夸克网盘未接受已保存的授权，请重新登录"
+		}
+	}
+	if errors.Is(err, mediaserver.ErrDirectPlay) || errors.Is(err, mediaserver.ErrUnauthorized) ||
+		errors.Is(err, mediaserver.ErrNotVideo) {
+		p.openErr = err.Error()
+	}
 }
 
 // openCurrentEpisode resolves the current episode (or live stream)
@@ -276,11 +296,7 @@ func (s *shell) openEpisode(p *playerState, keepStartPosition bool) {
 			p.opening = false
 			if err != nil {
 				if ctx.Err() == nil {
-					p.openErr = playerErrorText(err)
-					if errors.Is(err, mediaserver.ErrDirectPlay) || errors.Is(err, mediaserver.ErrUnauthorized) ||
-						errors.Is(err, mediaserver.ErrNotVideo) {
-						p.openErr = err.Error()
-					}
+					p.openFailed(err)
 				}
 				return
 			}
@@ -861,6 +877,10 @@ func stageCenter() ui.Element {
 
 func (s *shell) playerStageNotice(p *playerState) {
 	stageCenter().Children(func() {
+		if p.needsQuarkLogin && quarkWebLogin != nil {
+			s.quarkLoginButton(p, func() { s.openCurrentEpisode(p) })
+			return
+		}
 		message := p.openErr
 		if p.opening {
 			message = "正在打开…"

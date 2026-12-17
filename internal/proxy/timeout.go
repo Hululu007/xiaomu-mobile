@@ -4,9 +4,13 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"regexp"
+	"strings"
 	"sync/atomic"
 	"time"
 )
+
+var boundedRange = regexp.MustCompile(`^bytes=[0-9]+-[0-9]+$`)
 
 // Bound each upstream wait, not the length of a movie or a live stream. The
 // timer stops while writing to AVPlayer, which may deliberately pause reads.
@@ -26,7 +30,15 @@ func (p *Proxy) doWithTimeout(req *http.Request, limit time.Duration) (resp *htt
 			cancel(nil)
 		}
 	}()
-	resp, err = p.client.Do(req.WithContext(ctx))
+	client := p.client
+	// Only the player's bounded If-Range reads need separate connections.
+	// Initial requests, seeks and playlists retain normal HTTP/2 pooling.
+	tag := req.Header.Get("If-Range")
+	if req.Method == http.MethodGet && req.URL.Scheme == "https" && len(tag) >= 2 &&
+		strings.HasPrefix(tag, `"`) && strings.HasSuffix(tag, `"`) && boundedRange.MatchString(req.Header.Get("Range")) {
+		client = p.rangeClient
+	}
+	resp, err = client.Do(req.WithContext(ctx))
 	if err != nil {
 		if cause := context.Cause(ctx); cause != nil {
 			err = cause

@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/arixbit/xiaomu-mobile/internal/httpx"
 )
 
 func TestSessionRoutingHeadersRefreshAndHLS(t *testing.T) {
@@ -183,6 +185,74 @@ func TestSessionPlayerRangesAndSeek(t *testing.T) {
 	want := int64(2*len(payload) + len(payload[1500000:]))
 	if got, ok := p.SessionBytesDownloaded(id); !ok || got != want {
 		t.Fatalf("counted %d bytes, want %d across the player requests", got, want)
+	}
+}
+
+func TestSessionKeepsPlayerRangeConnectionsIndependent(t *testing.T) {
+	// Keep one block open while the next is requested. The player uses
+	// separate connections so a stalled transfer need not block the rest.
+	release := make(chan struct{})
+	peers := make(chan string, 2)
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "video/mp4")
+		w.Header().Set("ETag", `"v1"`)
+		if r.Header.Get("If-Range") == "" {
+			if r.ProtoMajor != 2 {
+				t.Errorf("ordinary media read lost HTTP/2: %s", r.Proto)
+			}
+			_, _ = io.WriteString(w, strings.Repeat("a", 128))
+			return
+		}
+		peers <- r.RemoteAddr
+		w.Header().Set("Content-Length", "1024")
+		w.Header().Set("Content-Range", "bytes "+strings.TrimPrefix(r.Header.Get("Range"), "bytes=")+"/3072")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = io.WriteString(w, strings.Repeat("x", 128))
+		w.(http.Flusher).Flush()
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	upstream.EnableHTTP2 = true
+	upstream.StartTLS()
+	defer upstream.Close()
+	p, err := Start(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	defer close(release)
+	for _, client := range []*http.Client{p.client, p.rangeClient} {
+		tr := client.Transport.(*httpx.TracingRoundTripper).Base.(*http.Transport)
+		tr.TLSClientConfig.RootCAs = upstream.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
+	}
+	_, local := p.RegisterSession(SessionConfig{URL: upstream.URL + "/movie.mp4"})
+	c := http.Client{Timeout: 2 * time.Second}
+	for _, part := range []string{"", "bytes=1024-2047", "bytes=2048-3071"} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, local, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if part != "" {
+			req.Header.Set("Range", part)
+			req.Header.Set("If-Range", `"v1"`)
+		}
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if part == "" {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			continue
+		}
+		if resp.StatusCode != http.StatusPartialContent {
+			t.Fatalf("%s status = %d", part, resp.StatusCode)
+		}
+	}
+	if <-peers == <-peers {
+		t.Fatal("parallel player ranges shared one upstream TCP connection")
 	}
 }
 

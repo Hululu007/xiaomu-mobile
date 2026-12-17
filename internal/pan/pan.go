@@ -437,8 +437,7 @@ func IsVideoFilename(name string) bool {
 }
 
 // IsNativePlayableFilename reports whether Xiaomu's built-in player natively
-// supports the container format on the current platform (full-format mygo-player
-// on macOS and Windows amd64/arm64, system decoder fallback elsewhere).
+// supports the container format on the current platform.
 func IsNativePlayableFilename(name string) bool {
 	return isNativePlayableFilenameFor(name, runtime.GOOS, runtime.GOARCH)
 }
@@ -448,7 +447,10 @@ func isNativePlayableFilenameFor(name, goos, goarch string) bool {
 	if nativePlayableExts[ext] {
 		return true
 	}
-	return (goos == "darwin" || (goos == "windows" && (goarch == "amd64" || goarch == "arm64"))) && mpvPlayableExts[ext]
+	// The Android arm64 APK opens media with the bundled libmpv first.
+	mpv := goos == "darwin" || (goos == "android" && goarch == "arm64") ||
+		(goos == "windows" && (goarch == "amd64" || goarch == "arm64"))
+	return mpv && mpvPlayableExts[ext]
 }
 
 // ContainerLabel returns a short uppercase container label such as "MKV" or "MP4".

@@ -50,6 +50,16 @@ func TestPublicShareEpisodeSelection(t *testing.T) {
 			}
 			fmt.Fprint(w, `{"data":{"stoken":"test"}}`)
 		case "/share/sharepage/detail":
+			if r.Header.Get("Cookie") != "" {
+				// The authorized listing can issue different file tokens and
+				// return a different order than the public episode picker.
+				fmt.Fprint(w, `{"data":{"list":[
+					{"fid":"extra","file_name":"S01E01.mp4","file_type":1,"share_fid_token":"extra-key"},
+					{"fid":"ten","file_name":"S01E10.mp4","file_type":1,"share_fid_token":"member-ten"},
+					{"fid":"two","file_name":"S01E02.mp4","file_type":1,"share_fid_token":"member-two"}
+				]}}`)
+				return
+			}
 			fmt.Fprint(w, `{"data":{"list":[
 				{"fid":"ten","file_name":"S01E10.mp4","file_type":1,"share_fid_token":"ten-key"},
 				{"fid":"two","file_name":"S01E02.mp4","file_type":1,"share_fid_token":"two-key"}
@@ -65,7 +75,7 @@ func TestPublicShareEpisodeSelection(t *testing.T) {
 				Keys []string `json:"fid_token_list"`
 			}
 			if json.NewDecoder(r.Body).Decode(&body) != nil || len(body.IDs) != 1 || body.IDs[0] != "ten" ||
-				len(body.Keys) != 1 || body.Keys[0] != "ten-key" || r.Header.Get("Cookie") == "" {
+				len(body.Keys) != 1 || body.Keys[0] != "member-ten" || r.Header.Get("Cookie") == "" {
 				t.Error("playback did not request the selected file with authorization")
 			}
 			fmt.Fprint(w, `{"data":{"save_as":{"save_as_top_fids":["saved-ten"]}}}`)
@@ -105,6 +115,48 @@ func TestPublicShareEpisodeSelection(t *testing.T) {
 	play, err := ResolveEpisode(ctx, eps[1].ID)
 	if err != nil || saves.Load() != 1 || play.URL != "https://example.com/ten.mp4" {
 		t.Fatalf("selected playback: saves=%d, err=%v", saves.Load(), err)
+	}
+	missing := EncodeEpisodeID(FileItem{Provider: ProviderQuark, ShareID: "sample", FileID: "gone"})
+	var unavailable *QuarkPlaybackError
+	if _, err := ResolveEpisode(ctx, missing); !errors.As(err, &unavailable) || saves.Load() != 1 {
+		t.Fatal("a missing selection must not save another episode")
+	}
+}
+
+func TestQuarkPlaybackRefusalWithValidLogin(t *testing.T) {
+	var expired atomic.Bool
+	useTestDrive(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/file/sort":
+			if expired.Load() {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			fmt.Fprint(w, `{"data":{"list":[]}}`)
+		case "/file":
+			fmt.Fprint(w, `{"data":{"fid":"temp"}}`)
+		case "/share/sharepage/token":
+			fmt.Fprint(w, `{"data":{"stoken":"example"}}`)
+		case "/share/sharepage/detail":
+			fmt.Fprint(w, `{"data":{"list":[{"fid":"ten","file_name":"S01E10.mp4","file_type":1,"share_fid_token":"member-ten"}]}}`)
+		case "/share/sharepage/save":
+			http.Error(w, "forbidden", http.StatusForbidden)
+		default:
+			t.Errorf("unexpected endpoint: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	SetDefaultCredentials(Credentials{QuarkCookie: "session=example"})
+	episode := EncodeEpisodeID(FileItem{Provider: ProviderQuark, ShareID: "sample", FileID: "ten"})
+	_, err := ResolveEpisode(t.Context(), episode)
+	var refusal *QuarkPlaybackError
+	if _, auth := AuthRequiredProvider(err); auth || !errors.As(err, &refusal) || !strings.Contains(err.Error(), "无法转存本集") {
+		t.Fatal("a rejected transfer with a valid account must not trigger another login")
+	}
+	expired.Store(true)
+	_, err = ResolveEpisode(t.Context(), episode)
+	if p, auth := AuthRequiredProvider(err); !auth || p != ProviderQuark {
+		t.Fatal("an expired login must still offer reauthorization")
 	}
 }
 

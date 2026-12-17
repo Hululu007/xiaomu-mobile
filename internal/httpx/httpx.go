@@ -192,6 +192,25 @@ func NewStreamClient(responseHeaderTimeout time.Duration, disableCompression boo
 	if responseHeaderTimeout > 0 {
 		t.ResponseHeaderTimeout = responseHeaderTimeout
 	}
+	return streamClient(t)
+}
+
+// NewRangeClient keeps the player's concurrent range reads on independent
+// connections, even when the origin also offers HTTP/2.
+func NewRangeClient() *http.Client {
+	t := NewTransport()
+	t.DisableCompression = true
+	t.Protocols = new(http.Protocols)
+	t.Protocols.SetHTTP1(true)
+	// The system transport may have negotiated HTTP/2 before it was cloned.
+	if t.TLSClientConfig != nil {
+		t.TLSClientConfig.NextProtos = []string{"http/1.1"}
+	}
+	t.MaxConnsPerHost = 6 // mygo-player's range window
+	return streamClient(t)
+}
+
+func streamClient(t *http.Transport) *http.Client {
 	return &http.Client{
 		Transport: WrapRoundTripper(t, TracingOptions{
 			Threshold:      DefaultSlowThreshold,

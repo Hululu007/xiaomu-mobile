@@ -137,6 +137,14 @@ func resolvePlaybackItem(ctx context.Context, item FileItem) (catalog.Playback, 
 // ResolveEpisode resolves a pan:// episode ID or direct share URL into playback streams.
 func ResolveEpisode(ctx context.Context, episodeID string) (catalog.Playback, error) {
 	if item, ok := DecodeEpisodeID(episodeID); ok {
+		if item.Provider == ProviderQuark {
+			client := sharedQuarkClient(item.Provider)
+			file, err := client.selectedFile(ctx, item)
+			if err != nil {
+				return catalog.Playback{}, err
+			}
+			return client.ResolvePlayback(ctx, file)
+		}
 		return resolvePlaybackItem(ctx, item)
 	}
 	if ref, ok := ParseShareURL(episodeID); ok {

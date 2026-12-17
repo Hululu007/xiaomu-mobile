@@ -731,6 +731,10 @@ func rateLabel(rate float64) string {
 // else (proxy, player engine) gets the plain network line — the
 // raw error stays in the log.
 func playerErrorText(err error) string {
+	var refusal *pan.QuarkPlaybackError
+	if errors.As(err, &refusal) {
+		return refusal.Error()
+	}
 	return classifiedErrorText(err, "播放失败，检查网络后重试")
 }
 

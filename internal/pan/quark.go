@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -55,10 +56,15 @@ type quarkClient struct {
 	httpClient *http.Client
 	credsFn    func() Credentials
 
-	mu          sync.Mutex
 	stokenCache tokenCache
-	tempDirKey  string
-	tempDirFid  string
+	listMu      sync.Mutex
+	listToken   string
+	listFiles   []FileItem
+	tempMu      sync.Mutex
+	lastSave    struct {
+		dir, fid, share, file, name string
+		size                        int64
+	}
 }
 
 var (
@@ -69,10 +75,28 @@ var (
 func sharedQuarkClient(p Provider) *quarkClient {
 	sharedClientsMu.Lock()
 	defer sharedClientsMu.Unlock()
-	if c, ok := sharedClients[p]; ok {
-		return c
+	// Keep the entire save/download operation on one account, including
+	// its cached share tokens and temporary file IDs.
+	creds := DefaultCredentials()
+	if c := sharedClients[p]; c != nil {
+		prev := c.credsFn()
+		if prev.Cookie(p) == creds.Cookie(p) && prev.EffectiveTempDir() == creds.EffectiveTempDir() {
+			return c
+		}
+	}
+	session := Credentials{TempDirName: creds.TempDirName}
+	if p == ProviderUC {
+		session.UCCookie = creds.UCCookie
+	} else {
+		session.QuarkCookie = creds.QuarkCookie
 	}
 	c := NewQuarkClient(ClientOptions{Provider: p})
+	// A quality change must not lose the saved file or switch accounts.
+	c.credsFn = func() Credentials {
+		current := session
+		current.PreferredQuality = DefaultCredentials().PreferredQuality
+		return current
+	}
 	sharedClients[p] = c
 	return c
 }
@@ -226,7 +250,8 @@ func (c *quarkClient) CheckAuth(ctx context.Context) (AuthStatus, error) {
 		MemberType string `json:"member_type"`
 		VIPType    string `json:"vip_type"`
 	}
-	if _, err := c.doJSON(ctx, http.MethodGet, "/member?fetch_subscribe=true", nil, true, &member); err == nil {
+	if _, err := c.doJSON(ctx, http.MethodGet, "/member?fetch_subscribe=true", nil, true, &member); err == nil &&
+		(strings.TrimSpace(member.MemberType) != "" || strings.TrimSpace(member.VIPType) != "") {
 		status.Valid = true
 		mt := strings.ToUpper(strings.TrimSpace(member.MemberType))
 		if mt == "" {
@@ -245,17 +270,28 @@ func (c *quarkClient) CheckAuth(ctx context.Context) (AuthStatus, error) {
 		}
 		return status, nil
 	}
-	// Fallback check: list root directory with 1 item.
-	var list struct {
-		List []any `json:"list"`
-	}
-	if _, err := c.doJSON(ctx, http.MethodGet, "/file/sort?pdir_fid=0&_page=1&_size=1", nil, true, &list); err != nil {
+	if err := c.CheckDriveAccess(ctx); err != nil {
 		return status, err
 	}
 	status.Valid = true
 	status.VIP = "已验证"
 	status.Summary = c.provider.Label() + " Cookie 验证通过"
 	return status, nil
+}
+
+// CheckDriveAccess verifies the same drive access needed to start playback.
+// A membership response alone does not prove access to files.
+func (c *quarkClient) CheckDriveAccess(ctx context.Context) error {
+	var list struct {
+		List []struct{} `json:"list"`
+	}
+	if _, err := c.doJSON(ctx, http.MethodGet, "/file/sort?pdir_fid=0&_page=1&_size=1", nil, true, &list); err != nil {
+		return err
+	}
+	if list.List == nil {
+		return &AuthRequiredError{Provider: c.provider}
+	}
+	return nil
 }
 
 func (c *quarkClient) shareToken(ctx context.Context, shareID, passcode string) (string, error) {
@@ -353,24 +389,63 @@ func (c *quarkClient) ExpandShare(ctx context.Context, ref ShareRef) ([]FileItem
 		return nil, fmt.Errorf("此%s分享中没有找到可播放的视频文件", c.provider.Label())
 	}
 	sortFilesNatural(files)
+	// Only a listing made with this account and share token may supply
+	// the per-file authorization. Keep at most one bounded listing.
+	if c.provider == ProviderQuark && c.credsFn().Has(c.provider) {
+		c.listMu.Lock()
+		c.listToken, c.listFiles = stoken, slices.Clone(files)
+		c.listMu.Unlock()
+	}
 	return files, nil
+}
+
+// QuarkPlaybackError contains a local message only, never a server response.
+type QuarkPlaybackError struct{ message string }
+
+func (e *QuarkPlaybackError) Error() string { return e.message }
+
+// The episode picker can predate login. Re-select by file ID, never by the
+// old index or by title, before writing anything to the user's drive.
+func (c *quarkClient) selectedFile(ctx context.Context, item FileItem) (FileItem, error) {
+	if _, err := c.cookie(); err != nil {
+		return FileItem{}, err
+	}
+	token, ok := c.stokenCache.get(item.ShareID + "\x00" + item.Passcode)
+	c.listMu.Lock()
+	files := c.listFiles
+	if !ok || token != c.listToken || len(files) == 0 || files[0].ShareID != item.ShareID {
+		files = nil
+	}
+	c.listMu.Unlock()
+	if files == nil {
+		var err error
+		files, err = c.ExpandShare(ctx, ShareRef{Provider: c.provider, ShareID: item.ShareID, Passcode: item.Passcode})
+		if err != nil {
+			return FileItem{}, c.playbackError(ctx, err, "无法读取这条分享")
+		}
+	}
+	for _, f := range files {
+		if f.FileID == item.FileID {
+			return f, nil
+		}
+	}
+	return FileItem{}, &QuarkPlaybackError{"分享中已找不到所选文件，请返回详情重新选集"}
+}
+
+// Some file operations return 403 even though the account is signed in.
+// Check account access separately before asking the user to log in again.
+func (c *quarkClient) playbackError(ctx context.Context, err error, step string) error {
+	if _, auth := AuthRequiredProvider(err); !auth || c.provider != ProviderQuark || !c.credsFn().Has(c.provider) {
+		return err
+	}
+	if accountErr := c.CheckDriveAccess(ctx); accountErr != nil {
+		return accountErr
+	}
+	return &QuarkPlaybackError{"已登录夸克，但" + step + "，请检查文件权限或换一条线路"}
 }
 
 func (c *quarkClient) ensureTempDir(ctx context.Context) (fid string, createdNew bool, err error) {
 	dirName := c.credsFn().EffectiveTempDir()
-	cookie, err := c.cookie()
-	if err != nil {
-		return "", false, err
-	}
-	cacheKey := cookie + "\x00" + dirName
-	c.mu.Lock()
-	if c.tempDirKey == cacheKey && c.tempDirFid != "" {
-		fid = c.tempDirFid
-		c.mu.Unlock()
-		return fid, false, nil
-	}
-	c.mu.Unlock()
-
 	if fid, found, err := c.findTempDirFresh(ctx); err != nil {
 		return "", false, err
 	} else if found {
@@ -388,52 +463,57 @@ func (c *quarkClient) ensureTempDir(ctx context.Context) (fid string, createdNew
 	if created.Fid == "" {
 		return "", false, fmt.Errorf("创建临时目录 %q 未返回目录 ID", dirName)
 	}
-	c.mu.Lock()
-	c.tempDirKey, c.tempDirFid = cacheKey, created.Fid
-	c.mu.Unlock()
 	return created.Fid, true, nil
 }
 
-type quarkTempFile struct {
-	Fid      string `json:"fid"`
-	FileName string `json:"file_name"`
-	Size     int64  `json:"size"`
-}
-
-func (c *quarkClient) listTempFiles(ctx context.Context, dirFid string) ([]quarkTempFile, error) {
+// With tempMu held, verify the last save before reusing or removing it.
+// A file moved out of the folder or renamed by the user is no longer ours.
+func (c *quarkClient) hasLastSave(ctx context.Context, dirFid string) (bool, error) {
+	last := c.lastSave
+	if last.fid == "" || dirFid != last.dir {
+		return false, nil
+	}
 	var listing struct {
-		List []quarkTempFile `json:"list"`
+		List []struct {
+			Fid      string `json:"fid"`
+			FileName string `json:"file_name"`
+			Size     int64  `json:"size"`
+			Dir      bool   `json:"dir"`
+		} `json:"list"`
 	}
 	endpoint := fmt.Sprintf("/file/sort?pdir_fid=%s&_page=1&_size=100", url.QueryEscape(dirFid))
 	if _, err := c.doJSON(ctx, http.MethodGet, endpoint, nil, true, &listing); err != nil {
-		return nil, err
+		return false, err
 	}
-	return listing.List, nil
+	for _, f := range listing.List {
+		if f.Fid == last.fid && !f.Dir &&
+			(last.name == "" || f.FileName == last.name) &&
+			(last.size <= 0 || f.Size == last.size) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (c *quarkClient) saveShareFile(ctx context.Context, item FileItem) (string, error) {
+	c.tempMu.Lock()
+	defer c.tempMu.Unlock()
 	tempDirFid, createdNew, err := c.ensureTempDir(ctx)
 	if err != nil {
 		return "", err
 	}
 	cleanedBeforeSave := false
 	if !createdNew {
-		if existing, listErr := c.listTempFiles(ctx, tempDirFid); listErr == nil && len(existing) > 0 {
-			var stale []string
-			for _, f := range existing {
-				if f.Fid == "" {
-					continue
-				}
-				if item.Name != "" && f.FileName == item.Name && (item.Size == 0 || f.Size == item.Size) {
-					return f.Fid, nil
-				}
-				stale = append(stale, f.Fid)
-			}
-			if len(stale) > 0 {
-				if c.deleteAndPurge(ctx, stale) == nil {
-					cleanedBeforeSave = true
-				}
-			}
+		found, err := c.hasLastSave(ctx, tempDirFid)
+		if err != nil {
+			return "", err
+		}
+		if found && item.ShareID == c.lastSave.share && item.FileID == c.lastSave.file {
+			return c.lastSave.fid, nil
+		}
+		if found && c.deleteAndPurge(ctx, []string{c.lastSave.fid}) == nil {
+			c.lastSave.fid = ""
+			cleanedBeforeSave = true
 		}
 	}
 
@@ -470,12 +550,8 @@ func (c *quarkClient) saveShareFile(ctx context.Context, item FileItem) (string,
 	}
 
 	savedFid, err := attemptSave()
-	if err != nil && isCapacityLimitErr(err) {
-		// Re-check and purge any remaining temp files (and give Quark quota
-		// accounting a brief moment to catch up after deletion) before failing.
-		if !cleanedBeforeSave {
-			_, _ = c.CleanupTemp(ctx)
-		}
+	if cleanedBeforeSave && err != nil && isCapacityLimitErr(err) {
+		// Quota accounting can lag a confirmed deletion.
 		select {
 		case <-ctx.Done():
 			return "", ctx.Err()
@@ -492,6 +568,9 @@ func (c *quarkClient) saveShareFile(ctx context.Context, item FileItem) (string,
 	if savedFid == "" {
 		return "", fmt.Errorf("转存%s文件未返回新文件 ID", c.provider.Label())
 	}
+	c.lastSave.dir, c.lastSave.fid = tempDirFid, savedFid
+	c.lastSave.share, c.lastSave.file = item.ShareID, item.FileID
+	c.lastSave.name, c.lastSave.size = item.Name, item.Size
 	return savedFid, nil
 }
 
@@ -510,6 +589,9 @@ func formatCapacityLimitErr(p Provider, size int64) error {
 	sizeHint := ""
 	if size > 0 {
 		sizeHint = fmt.Sprintf("（本集约 %s）", formatByteSize(size))
+	}
+	if p == ProviderQuark {
+		return &QuarkPlaybackError{"夸克网盘剩余空间不足，无法转存本集" + sizeHint}
 	}
 	return fmt.Errorf("%s剩余空间不足%s。请先到%s清空回收站或释放空间，也可换体积更小的版本或其他网盘线路", p.Label(), sizeHint, p.Label())
 }
@@ -649,13 +731,7 @@ func (c *quarkClient) deleteAndPurge(ctx context.Context, fids []string) error {
 // drive root without trusting any cached fid, so renaming or moving a previous
 // folder can never cause CleanupTemp to delete files from a renamed folder.
 func (c *quarkClient) findTempDirFresh(ctx context.Context) (fid string, found bool, err error) {
-	creds := c.credsFn()
-	dirName := creds.EffectiveTempDir()
-	cookie, err := c.cookie()
-	if err != nil {
-		return "", false, err
-	}
-	cacheKey := cookie + "\x00" + dirName
+	dirName := c.credsFn().EffectiveTempDir()
 	var root struct {
 		List []struct {
 			Fid      string `json:"fid"`
@@ -669,24 +745,18 @@ func (c *quarkClient) findTempDirFresh(ctx context.Context) (fid string, found b
 	}
 	for _, entry := range root.List {
 		if (entry.Dir || entry.FileType == 0) && entry.FileName == dirName && entry.Fid != "" {
-			c.mu.Lock()
-			c.tempDirKey, c.tempDirFid = cacheKey, entry.Fid
-			c.mu.Unlock()
 			return entry.Fid, true, nil
 		}
 	}
-	c.mu.Lock()
-	if c.tempDirKey == cacheKey {
-		c.tempDirKey, c.tempDirFid = "", ""
-	}
-	c.mu.Unlock()
 	return "", false, nil
 }
 
-// CleanupTemp removes all files saved inside Xiaomu's temporary playback folder
-// and permanently purges those deleted temp files from the recycle bin.
+// CleanupTemp only removes a file confirmed by this session's save response.
+// An existing folder, even one with the expected name, is not proof of ownership.
 func (c *quarkClient) CleanupTemp(ctx context.Context) (int, error) {
-	if !c.credsFn().Has(c.provider) {
+	c.tempMu.Lock()
+	defer c.tempMu.Unlock()
+	if c.lastSave.fid == "" || !c.credsFn().Has(c.provider) {
 		return 0, nil
 	}
 	dirFid, found, err := c.findTempDirFresh(ctx)
@@ -696,34 +766,24 @@ func (c *quarkClient) CleanupTemp(ctx context.Context) (int, error) {
 	if !found {
 		return 0, nil
 	}
-	entries, err := c.listTempFiles(ctx, dirFid)
-	if err != nil {
+	if present, err := c.hasLastSave(ctx, dirFid); err != nil || !present {
 		return 0, err
 	}
-	fids := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		if entry.Fid != "" {
-			fids = append(fids, entry.Fid)
-		}
-	}
-	if len(fids) == 0 {
-		return 0, nil
-	}
-	if err := c.deleteAndPurge(ctx, fids); err != nil {
+	if err := c.deleteAndPurge(ctx, []string{c.lastSave.fid}); err != nil {
 		return 0, err
 	}
-	return len(fids), nil
+	c.lastSave.fid = ""
+	return 1, nil
 }
 
-// ResolvePlayback saves a shared file to the temp directory and fetches its
-// original direct stream (falling back to HD+ transcoded HLS only when the
-// original file is unavailable or cannot be played natively on this platform).
+// ResolvePlayback resolves the selected file in the account's temporary folder.
 func (c *quarkClient) ResolvePlayback(ctx context.Context, item FileItem) (catalog.Playback, error) {
 	savedFid, err := c.saveShareFile(ctx, item)
 	if err != nil {
-		return catalog.Playback{}, err
+		return catalog.Playback{}, c.playbackError(ctx, err, "无法转存本集")
 	}
-	return c.ResolveSavedFile(ctx, savedFid, item.Name, item.Size)
+	play, err := c.ResolveSavedFile(ctx, savedFid, item.Name, item.Size)
+	return play, c.playbackError(ctx, err, "无法获取本集播放地址")
 }
 
 // ResolveSavedFile fetches playback streams for a file already in the user's drive.
@@ -744,6 +804,7 @@ func (c *quarkClient) ResolveSavedFile(ctx context.Context, fid, filename string
 	// is for watching the original file (4K HDR, original audio & subtitles).
 	var dlResp []struct {
 		DownloadURL string `json:"download_url"`
+		FileID      string `json:"fid"`
 		FileName    string `json:"file_name"`
 		Size        int64  `json:"size"`
 	}
@@ -751,6 +812,9 @@ func (c *quarkClient) ResolveSavedFile(ctx context.Context, fid, filename string
 	var originalStream *catalog.Stream
 	if cookies, err := c.doJSON(ctx, http.MethodPost, "/file/download", map[string]any{"fids": []string{fid}}, true, &dlResp); err == nil && len(dlResp) > 0 {
 		dl := dlResp[0]
+		if c.provider == ProviderQuark && ((dl.FileID != "" && dl.FileID != fid) || (size > 0 && dl.Size > 0 && dl.Size != size)) {
+			return catalog.Playback{}, &QuarkPlaybackError{"夸克返回的文件与所选分集不符，请重新选集"}
+		}
 		if dlURL := strings.TrimSpace(dl.DownloadURL); dlURL != "" {
 			if filename == "" {
 				filename = dl.FileName
@@ -768,6 +832,17 @@ func (c *quarkClient) ResolveSavedFile(ctx context.Context, fid, filename string
 		}
 	} else {
 		dlErr = err
+	}
+
+	quality := c.credsFn().EffectiveQuality()
+	if c.provider == ProviderQuark && quality == "original" {
+		if dlErr != nil {
+			return catalog.Playback{}, dlErr
+		}
+		if originalStream != nil {
+			return catalog.Playback{}, &QuarkPlaybackError{"当前设备不支持播放本集的原画格式"}
+		}
+		return catalog.Playback{}, &QuarkPlaybackError{"夸克未返回本集的原画地址"}
 	}
 
 	// 2. Fallback only when the original URL failed or the current OS backend
@@ -828,7 +903,7 @@ func (c *quarkClient) ResolveSavedFile(ctx context.Context, fid, filename string
 		return catalog.Playback{}, fmt.Errorf("未获取到%s播放地址，请检查账号权限或稍后重试", c.provider.Label())
 	}
 
-	return buildPlayback(streams, c.credsFn().EffectiveQuality()), nil
+	return buildPlayback(streams, quality), nil
 }
 
 type qualitySpec struct {
