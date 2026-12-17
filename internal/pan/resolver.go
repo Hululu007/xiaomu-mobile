@@ -3,7 +3,6 @@ package pan
 import (
 	"context"
 	"fmt"
-	"strings"
 	"sync"
 
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
@@ -44,105 +43,82 @@ func ExpandShare(ctx context.Context, ref ShareRef) ([]FileItem, error) {
 }
 
 // ExpandShares expands one or more share links concurrently into catalog play lines.
-// When a supported provider is not signed in yet (or anonymous expansion fails),
-// it still emits a clickable play line so the user can open the detail page and
-// trigger interactive official login on click.
+// Public shares can list files without an account. A login prompt is not
+// an episode: keep successful lines and surface auth errors if none load.
 func ExpandShares(ctx context.Context, refs []ShareRef) ([]catalog.Source, error) {
 	if len(refs) == 0 {
 		return nil, fmt.Errorf("没有找到可用的网盘分享链接")
 	}
-	creds := DefaultCredentials()
 	type result struct {
-		ref        ShareRef
-		files      []FileItem
-		needsLogin bool
-		err        error
+		files []FileItem
+		err   error
 	}
 	results := make([]result, len(refs))
 	sem := make(chan struct{}, 3)
 	var wg sync.WaitGroup
+	// Bound the number of live workers even for large public share lists.
+launch:
 	for i, ref := range refs {
-		wg.Add(1)
-		go func(idx int, r ShareRef) {
-			defer wg.Done()
-			defer logging.Recover("expandPanShare", &results[idx].err)
-			select {
-			case sem <- struct{}{}:
-			case <-ctx.Done():
-				results[idx] = result{ref: r, err: ctx.Err()}
-				return
-			}
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			break launch
+		}
+		wg.Go(func() {
 			defer func() { <-sem }()
-			if r.Provider.Supported() && !creds.Has(r.Provider) {
-				results[idx] = result{ref: r, needsLogin: true}
-				return
-			}
-			files, err := ExpandShare(ctx, r)
-			if err != nil {
-				if _, needAuth := AuthRequiredProvider(err); needAuth {
-					results[idx] = result{ref: r, needsLogin: true, err: err}
-					return
-				}
-			}
-			results[idx] = result{ref: r, files: files, err: err}
-		}(i, ref)
+			defer logging.Recover("expandPanShare", &results[i].err)
+			results[i].files, results[i].err = ExpandShare(ctx, ref)
+		})
 	}
 	wg.Wait()
 
 	var sources []catalog.Source
 	counts := map[Provider]int{}
-	var firstErr error
-	for _, r := range results {
-		if r.err != nil && !r.needsLogin {
+	var firstErr, authErr error
+	for i, r := range results {
+		if r.err != nil {
 			if firstErr == nil {
 				firstErr = r.err
 			}
-			continue
-		}
-		counts[r.ref.Provider]++
-		lineName := r.ref.Provider.Label()
-		if counts[r.ref.Provider] > 1 {
-			lineName = fmt.Sprintf("%s · %d", lineName, counts[r.ref.Provider])
-		}
-		if r.needsLogin {
-			sources = append(sources, catalog.Source{
-				Name: lineName,
-				Episodes: []catalog.Episode{{
-					Name: "登录" + r.ref.Provider.Label() + "后播放",
-					ID:   shareEpisodeID(r.ref),
-				}},
-			})
+			if _, ok := AuthRequiredProvider(r.err); ok && authErr == nil {
+				authErr = r.err
+			}
 			continue
 		}
 		eps := make([]catalog.Episode, 0, len(r.files))
 		for _, f := range r.files {
+			if f.FileID == "" {
+				continue
+			}
 			eps = append(eps, catalog.Episode{
 				Name: DisplayEpisodeName(f.Name),
 				ID:   EncodeEpisodeID(f),
 			})
 		}
-		if len(eps) > 0 {
-			sources = append(sources, catalog.Source{Name: lineName, Episodes: eps})
+		if len(eps) == 0 {
+			continue
 		}
+		p := refs[i].Provider
+		counts[p]++
+		lineName := p.Label()
+		if counts[p] > 1 {
+			lineName = fmt.Sprintf("%s · %d", lineName, counts[p])
+		}
+		sources = append(sources, catalog.Source{Name: lineName, Episodes: eps})
 	}
 	if len(sources) == 0 {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if authErr != nil {
+			return nil, authErr
+		}
 		if firstErr != nil {
 			return nil, firstErr
 		}
 		return nil, fmt.Errorf("网盘分享链接中没有可播放视频")
 	}
 	return sources, nil
-}
-
-func shareEpisodeID(ref ShareRef) string {
-	if ref.Passcode != "" && !strings.Contains(ref.RawURL, "pwd=") {
-		sep := "?"
-		if strings.Contains(ref.RawURL, "?") {
-			sep = "&"
-		}
-		return ref.RawURL + sep + "pwd=" + ref.Passcode
-	}
-	return ref.RawURL
 }
 
 func resolvePlaybackItem(ctx context.Context, item FileItem) (catalog.Playback, error) {
@@ -161,6 +137,14 @@ func resolvePlaybackItem(ctx context.Context, item FileItem) (catalog.Playback, 
 // ResolveEpisode resolves a pan:// episode ID or direct share URL into playback streams.
 func ResolveEpisode(ctx context.Context, episodeID string) (catalog.Playback, error) {
 	if item, ok := DecodeEpisodeID(episodeID); ok {
+		if item.Provider == ProviderQuark {
+			client := sharedQuarkClient(item.Provider)
+			file, err := client.selectedFile(ctx, item)
+			if err != nil {
+				return catalog.Playback{}, err
+			}
+			return client.ResolvePlayback(ctx, file)
+		}
 		return resolvePlaybackItem(ctx, item)
 	}
 	if ref, ok := ParseShareURL(episodeID); ok {

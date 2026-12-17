@@ -99,9 +99,8 @@ func (s *Service) PanSaveCredential(ctx context.Context, p pan.Provider, value s
 	}
 	s.panMu.Lock()
 	setPanCredential(&s.panCreds, p, value)
-	creds := s.panCreds
+	pan.SetDefaultCredentials(s.panCreds)
 	s.panMu.Unlock()
-	pan.SetDefaultCredentials(creds)
 	logging.Info(ctx, "pan credential saved", slog.String("provider", string(p)))
 	return nil
 }
@@ -117,10 +116,23 @@ func (s *Service) PanLogout(ctx context.Context, p pan.Provider) error {
 	}
 	s.panMu.Lock()
 	s.panCreds.Clear(p)
-	creds := s.panCreds
+	pan.SetDefaultCredentials(s.panCreds)
 	s.panMu.Unlock()
-	pan.SetDefaultCredentials(creds)
 	logging.Info(ctx, "pan credential removed", slog.String("provider", string(p)))
+	return nil
+}
+
+// Settings writes run asynchronously. Publish the latest persisted preference
+// together with the current account, even if another write finished first.
+func (s *Service) refreshPanQuality() error {
+	s.panMu.Lock()
+	defer s.panMu.Unlock()
+	var quality string
+	if _, err := s.store.GetSetting(SettingPlaybackQuality, &quality); err != nil {
+		return err
+	}
+	s.panCreds.PreferredQuality = quality
+	pan.SetDefaultCredentials(s.panCreds)
 	return nil
 }
 
@@ -176,8 +188,8 @@ func (s *Service) restorePanCredentials(ctx context.Context) {
 	}
 	s.panMu.Lock()
 	s.panCreds = creds
-	s.panMu.Unlock()
 	pan.SetDefaultCredentials(creds)
+	s.panMu.Unlock()
 }
 
 // setPanCredential writes one provider's credential into the

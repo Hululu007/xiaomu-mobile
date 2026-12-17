@@ -3,6 +3,7 @@ package pan
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -149,7 +150,9 @@ func newFakeQuarkServer(t *testing.T) (*httptest.Server, *[]string) {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"code": 0,
-				"data": map[string]any{"list": []map[string]any{{"fid": "saved-fid-1"}}},
+				"data": map[string]any{"list": []map[string]any{{
+					"fid": "saved-fid-1", "file_name": "示例剧.S01E02.2160p.mkv", "size": 4000000,
+				}}},
 			})
 		case "/file":
 			mu.Lock()
@@ -157,6 +160,11 @@ func newFakeQuarkServer(t *testing.T) (*httptest.Server, *[]string) {
 			mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"fid": "temp-dir-fid"}})
 		case "/share/sharepage/save":
+			mu.Lock()
+			if taskPolls > 0 {
+				t.Error("resuming the same episode saved a duplicate")
+			}
+			mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"task_id": "task-1"}})
 		case "/task":
 			mu.Lock()
@@ -207,6 +215,29 @@ func newFakeQuarkServer(t *testing.T) (*httptest.Server, *[]string) {
 		}
 	}))
 	return srv, &deleted
+}
+
+func TestQuarkAuthNeedsAccountData(t *testing.T) {
+	for _, tc := range []struct {
+		name, data string
+		valid      bool
+	}{
+		{"empty response", "null", false},
+		{"anonymous visitor", "{}", false},
+		{"empty drive", `{"list":[]}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(`{"code":0,"data":` + tc.data + `}`))
+			}))
+			defer srv.Close()
+			client := NewQuarkClient(ClientOptions{BaseURL: srv.URL, HTTPClient: srv.Client(), Credentials: &Credentials{QuarkCookie: "session=example"}})
+			status, err := client.CheckAuth(t.Context())
+			if status.Valid != tc.valid || (err == nil) != tc.valid {
+				t.Fatalf("valid = %v, err = %v", status.Valid, err)
+			}
+		})
+	}
 }
 
 func TestQuarkClientFullLifecycle(t *testing.T) {
@@ -262,6 +293,9 @@ func TestQuarkClientFullLifecycle(t *testing.T) {
 		}
 	}
 
+	if again, err := client.ResolvePlayback(ctx, files[0]); err != nil || again.URL != play.URL {
+		t.Fatalf("resume of confirmed file: %v", err)
+	}
 	cleaned, err := client.CleanupTemp(ctx)
 	if err != nil || cleaned != 1 || len(*deleted) != 1 || (*deleted)[0] != "saved-fid-1" {
 		t.Fatalf("CleanupTemp cleaned=%d deleted=%v err=%v", cleaned, *deleted, err)
@@ -339,6 +373,51 @@ func TestQuarkClientDropsLowTranscodeAndSkipsPlayWhenOriginalNative(t *testing.T
 	}
 }
 
+func TestQuarkOriginalSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name, quality, file, download string
+		want                          string
+	}{
+		{"original", "original", "ep.mp4", `{"fid":"saved","size":1024,"download_url":"https://example.com/ep.mp4"}`, "original"},
+		{"no link", "original", "ep.mp4", `{}`, "stop"},
+		{"unsupported", "original", "ep.iso", `{"download_url":"https://example.com/ep.iso"}`, "stop"},
+		{"different file", "original", "ep.mp4", `{"fid":"other","download_url":"https://example.com/ep.mp4"}`, "stop"},
+		{"different size", "original", "ep.mp4", `{"size":2048,"download_url":"https://example.com/ep.mp4"}`, "stop"},
+		{"auto fallback", "auto", "ep.mp4", `{}`, "fallback"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/file/download":
+					_, _ = w.Write([]byte(`{"data":[` + tc.download + `]}`))
+				case "/file/v2/play":
+					if tc.want != "fallback" {
+						t.Error("unexpected transcoding request")
+					}
+					_, _ = w.Write([]byte(`{"data":{"video_list":[{"resolution":"4k","video_info":{"url":"https://example.com/video.m3u8"}}]}}`))
+				default:
+					t.Error("unexpected drive operation")
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			creds := Credentials{QuarkCookie: "session=example", PreferredQuality: tc.quality}
+			client := NewQuarkClient(ClientOptions{BaseURL: srv.URL, HTTPClient: srv.Client(), Credentials: &creds})
+			play, err := client.ResolveSavedFile(t.Context(), "saved", tc.file, 1024)
+			if tc.want == "stop" {
+				var refusal *QuarkPlaybackError
+				if !errors.As(err, &refusal) || play.URL != "" {
+					t.Fatal("unavailable or mismatched original must stop with a playback notice")
+				}
+				return
+			}
+			if err != nil || len(play.Streams) != 1 || play.Streams[0].IsOriginal != (tc.want == "original") {
+				t.Fatalf("expected %s, err=%v", tc.want, err)
+			}
+		})
+	}
+}
+
 func TestQuarkPurgesStaleTempAndRecycleBeforeSaveAndFormatsCapacityError(t *testing.T) {
 	var mu sync.Mutex
 	var purgedRecords []string
@@ -362,7 +441,10 @@ func TestQuarkPurgesStaleTempAndRecycleBeforeSaveAndFormatsCapacityError(t *test
 			mu.Lock()
 			hasOld := len(deletedFids) == 0
 			mu.Unlock()
-			list := []map[string]any{}
+			list := []map[string]any{
+				{"fid": "user-personal-fid", "file_name": "new.4k.mkv", "size": 1000},
+				{"fid": "user-other-fid", "file_name": "keep.mp4", "size": 1200},
+			}
 			if hasOld {
 				list = append(list, map[string]any{"fid": "old-4k-fid", "file_name": "old.4k.mkv", "size": 9000000000})
 			}
@@ -398,6 +480,14 @@ func TestQuarkPurgesStaleTempAndRecycleBeforeSaveAndFormatsCapacityError(t *test
 		case "/share/sharepage/token":
 			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"stoken": "st-ok"}})
 		case "/share/sharepage/save":
+			var body struct {
+				Files []string `json:"fid_list"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if len(body.Files) == 1 && body.Files[0] == "prior" {
+				_, _ = w.Write([]byte(`{"code":0,"data":{"save_as":{"save_as_top_fids":["old-4k-fid"]}}}`))
+				return
+			}
 			mu.Lock()
 			saveCalls++
 			full := alwaysFull
@@ -423,11 +513,20 @@ func TestQuarkPurgesStaleTempAndRecycleBeforeSaveAndFormatsCapacityError(t *test
 
 	creds := Credentials{QuarkCookie: "__pus=ok"}
 	client := NewQuarkClient(ClientOptions{Provider: ProviderQuark, BaseURL: srv.URL, HTTPClient: srv.Client(), Credentials: &creds})
+	if n, err := client.CleanupTemp(t.Context()); err != nil || n != 0 {
+		t.Fatalf("cleaned files without a playback save: n=%d err=%v", n, err)
+	}
+	if _, err := client.saveShareFile(t.Context(), FileItem{ShareID: "s1", FileID: "prior", Name: "old.4k.mkv"}); err != nil {
+		t.Fatal(err)
+	}
 	pb, err := client.ResolvePlayback(context.Background(), FileItem{
 		Provider: ProviderQuark, ShareID: "s1", FileID: "f1", ShareFidToken: "tok1", Name: "new.4k.mkv", Size: 1000,
 	})
 	if err != nil || pb.URL != "https://dl.example.com/new.mkv" {
 		t.Fatalf("ResolvePlayback = %+v err=%v", pb, err)
+	}
+	if saveCalls != 1 {
+		t.Fatal("reused an unrelated file with the same name and size")
 	}
 	if len(deletedFids) != 1 || deletedFids[0] != "old-4k-fid" {
 		t.Fatalf("stale temp file not deleted before save: %v", deletedFids)
@@ -445,6 +544,13 @@ func TestQuarkPurgesStaleTempAndRecycleBeforeSaveAndFormatsCapacityError(t *test
 	})
 	if err == nil || !strings.Contains(err.Error(), "夸克网盘剩余空间不足") || !strings.Contains(err.Error(), "15.0 GB") {
 		t.Fatalf("expected friendly capacity limit error with size, got %v", err)
+	}
+	var playbackErr *QuarkPlaybackError
+	if !errors.As(err, &playbackErr) {
+		t.Fatal("the player would report an unreachable source for a full drive")
+	}
+	if saveCalls != 2 {
+		t.Fatalf("retried a full drive without releasing storage: %d saves", saveCalls)
 	}
 }
 
@@ -868,6 +974,10 @@ func TestQuarkCleanupDoesNotPurgeRenamedCachedFolder(t *testing.T) {
 	deleteCalls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/share/sharepage/token":
+			_, _ = w.Write([]byte(`{"data":{"stoken":"example"}}`))
+		case "/share/sharepage/save":
+			_, _ = w.Write([]byte(`{"data":{"save_as":{"save_as_top_fids":["precious-file"]}}}`))
 		case "/file/sort":
 			mu.Lock()
 			name := folderName
@@ -913,10 +1023,10 @@ func TestQuarkCleanupDoesNotPurgeRenamedCachedFolder(t *testing.T) {
 	})
 
 	ctx := context.Background()
-	// Populate tempDirFid cache for "dir-1".
-	fid, _, err := client.ensureTempDir(ctx)
-	if err != nil || fid != "dir-1" {
-		t.Fatalf("ensureTempDir = %q, err=%v", fid, err)
+	// Simulate a confirmed save in "dir-1" before the user renames it.
+	fid, err := client.saveShareFile(ctx, FileItem{ShareID: "sample", FileID: "one", Name: "saved.mkv"})
+	if err != nil || fid != "precious-file" {
+		t.Fatalf("saveShareFile = %q, err=%v", fid, err)
 	}
 
 	// User renames "dir-1" to "重要资料": CleanupTemp MUST re-check root and delete nothing.
@@ -933,6 +1043,13 @@ func TestQuarkCleanupDoesNotPurgeRenamedCachedFolder(t *testing.T) {
 	if gotDeletes != 0 {
 		t.Fatalf("CleanupTemp issued %d delete calls against renamed cached folder", gotDeletes)
 	}
+	// The folder name is restored, but the saved file itself was renamed.
+	mu.Lock()
+	folderName = DefaultTempDirName
+	mu.Unlock()
+	if cleaned, err := client.CleanupTemp(ctx); err != nil || cleaned != 0 {
+		t.Fatalf("cleanup after file rename = %d, err=%v", cleaned, err)
+	}
 }
 
 func TestIsNativePlayableFilenameFor(t *testing.T) {
@@ -941,6 +1058,8 @@ func TestIsNativePlayableFilenameFor(t *testing.T) {
 		want               bool
 	}{
 		{"movie.mp4", "linux", "amd64", true},
+		{"movie.mkv", "android", "arm64", true},
+		{"disc.iso", "android", "arm64", false},
 		{"movie.mkv", "darwin", "arm64", true},
 		{"movie.mkv", "windows", "amd64", true},
 		{"movie.mkv", "windows", "arm64", true},

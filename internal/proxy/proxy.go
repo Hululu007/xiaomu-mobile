@@ -53,6 +53,7 @@ type Proxy struct {
 	sessions    map[string]*proxySession
 	playlists   map[string]cachedPlaylist
 	client      *http.Client
+	rangeClient *http.Client
 	readTimeout time.Duration
 
 	// served counts the media bytes written to players. The proxy
@@ -87,11 +88,12 @@ func Start(headers map[string]string) (*Proxy, error) {
 		return nil, err
 	}
 	p := &Proxy{
-		base:      "http://" + ln.Addr().String(),
-		headers:   clone(headers),
-		sessions:  map[string]*proxySession{},
-		playlists: map[string]cachedPlaylist{},
-		client:    httpx.NewStreamClient(0, true),
+		base:        "http://" + ln.Addr().String(),
+		headers:     clone(headers),
+		sessions:    map[string]*proxySession{},
+		playlists:   map[string]cachedPlaylist{},
+		client:      httpx.NewStreamClient(0, true),
+		rangeClient: httpx.NewRangeClient(),
 	}
 	p.client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
@@ -114,6 +116,7 @@ func Start(headers map[string]string) (*Proxy, error) {
 		}
 		return nil
 	}
+	p.rangeClient.CheckRedirect = p.client.CheckRedirect
 	p.srv = &http.Server{Handler: p}
 	go logging.Guard("serveProxy", func() { _ = p.srv.Serve(ln) })
 	return p, nil
@@ -192,6 +195,7 @@ func (p *Proxy) Close() error {
 	}
 	err := p.srv.Close()
 	p.client.CloseIdleConnections()
+	p.rangeClient.CloseIdleConnections()
 	return err
 }
 
@@ -382,12 +386,11 @@ func (p *Proxy) writeMediaResponse(w http.ResponseWriter, r *http.Request, resp 
 	if n > 0 {
 		_, _ = w.Write(buf[:n])
 	}
-	// w is a countingWriter; ResponseController reaches the server's
-	// flusher through Unwrap. A response without a length is a live
-	// stream (chunked HTTP-FLV and the like) and must reach the player
-	// chunk by chunk, not sit in the server's write buffer.
+	// The player consumes ranges incrementally. Even with a known length,
+	// holding the tail of a block until the next read can stall a seek.
+	// Keep flushing live streams without a length as well.
 	rc := http.NewResponseController(w)
-	if resp.Header.Get("Content-Length") == "" && rc.Flush() == nil {
+	if (resp.StatusCode == http.StatusPartialContent || resp.Header.Get("Content-Length") == "") && rc.Flush() == nil {
 		copyFlushing(w, resp.Body, rc)
 		return
 	}

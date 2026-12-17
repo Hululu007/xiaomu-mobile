@@ -63,6 +63,7 @@ type settingsState struct {
 	panSheetAt    int // provider index for the login sheet
 	panCredential string
 	panError      string
+	panManual     bool
 	panWrite      <-chan func()
 	panCancel     context.CancelFunc
 
@@ -754,6 +755,31 @@ func (s *shell) panLoginSheet(openWebsite func(string) error) {
 		label = "刷新令牌（refresh_token）"
 	}
 	s.sheetShell("添加"+state.Label+"授权", s.closePanLogin, func() {
+		if state.Provider == pan.ProviderQuark && quarkWebLogin != nil && !s.settings.panManual {
+			ui.Text("在夸克官网登录并确认授权。小幕会在这台设备上保存登录状态，播放时会将所选文件临时转存到你的网盘。").
+				Style(style.FontSize(13), style.TextColor(colMuted))
+			noticeBanner(s.credentialNotice, 0, 0)
+			action := "登录夸克"
+			if busy {
+				action = "正在等待或验证授权…"
+			}
+			accentButton(action).Disabled(busy).OnClick(s.action(func() {
+				s.settings.panError = ""
+				s.startQuarkLogin(context.Background(), func(message string) {
+					if message != "" {
+						s.settings.panError = message
+						return
+					}
+					s.closePanLogin()
+					s.settings.notice = "已添加" + state.Label + "授权"
+				})
+			}))
+			ghostButton("手动填写 Cookie").Disabled(busy).OnClick(s.action(func() {
+				s.settings.panManual, s.settings.panError = true, ""
+			}))
+			noticeBanner(s.settings.panError, 0, 0)
+			return
+		}
 		ui.Text("请粘贴你已有的"+state.Label+label+"。在浏览器登录后，仍需返回小幕手动填写。").
 			Style(style.FontSize(13), style.TextColor(colMuted))
 		ghostButton("打开官方登录页").Disabled(busy).OnClick(s.action(func() {
@@ -790,6 +816,7 @@ func (s *shell) closePanLogin() {
 		s.settings.panCancel = nil
 	}
 	s.settings.sheet = setSheetNone
+	s.settings.panManual = false
 	s.settings.panCredential, s.settings.panError = "", ""
 }
 

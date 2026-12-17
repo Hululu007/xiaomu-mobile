@@ -588,7 +588,7 @@ func Classify(typ int, api, ext, source string) Kind {
 			}
 			return KindCSP
 		case isPanWebCSP(name):
-			if hasPlaintextSiteURLExt(ext) {
+			if len(PanWebURLs(ext)) != 0 {
 				return KindPanWeb
 			}
 			return KindCSP
@@ -652,20 +652,43 @@ func hasPlaintextListExt(ext string) bool {
 	return false
 }
 
-func hasPlaintextSiteURLExt(ext string) bool {
-	for _, part := range strings.Split(ext, "$$$") {
-		p := strings.TrimSpace(part)
-		u, err := url.Parse(p)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			continue
-		}
-		e := extOf(p)
-		if e == ".json" || e == ".txt" || e == ".js" {
-			continue
-		}
-		return true
+// PanWebURLs returns the site roots in configuration order. Wogg's site
+// array lists mirrors. In legacy $$$ fields only the first site is a root.
+func PanWebURLs(ext string) []string {
+	ext = strings.TrimSpace(ext)
+	var fields struct {
+		Site []string `json:"site"`
 	}
-	return false
+	mirrors := strings.HasPrefix(ext, "{")
+	if mirrors {
+		if json.Unmarshal([]byte(ext), &fields) != nil {
+			return nil
+		}
+	} else {
+		fields.Site = strings.Split(ext, "$$$")
+	}
+	var roots []string
+	seen := make(map[string]bool)
+	for _, part := range fields.Site {
+		u, err := url.Parse(strings.TrimSpace(part))
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
+			continue
+		}
+		u.Path = strings.TrimRight(u.Path, "/")
+		switch strings.ToLower(path.Ext(u.Path)) {
+		case ".json", ".txt", ".js":
+			continue
+		}
+		root := u.String()
+		if !seen[root] {
+			roots = append(roots, root)
+			seen[root] = true
+		}
+		if !mirrors {
+			break
+		}
+	}
+	return roots
 }
 
 func classifyJS(api, ext, source string) Kind {

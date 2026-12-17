@@ -14,6 +14,7 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/douban"
 	"github.com/arixbit/xiaomu-mobile/internal/iptv"
 	"github.com/arixbit/xiaomu-mobile/internal/library"
+	"github.com/arixbit/xiaomu-mobile/internal/pan"
 	"github.com/arixbit/xiaomu-mobile/internal/playback"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
 )
@@ -392,6 +393,38 @@ func TestEpisodeChipLabel(t *testing.T) {
 		if got := episodeChipLabel(tc.input); got != tc.want {
 			t.Errorf("episodeChipLabel(%q) = %q, want %q", tc.input, got, tc.want)
 		}
+	}
+}
+
+func TestPanEpisodeNamesAndSelection(t *testing.T) {
+	eps := []catalog.Episode{
+		{Name: "示例剧.2024.S01E10.4K", ID: "pan://quark?sid=test&fid=1"},
+		{Name: "示例剧.2024.S02E02.4K", ID: "pan://quark?sid=test&fid=2"},
+		{Name: "示例剧.2024.S02E10.4K", ID: "pan://quark?sid=test&fid=3"},
+	}
+	if got := episodeNames(eps); got[2] != "S02E10" {
+		t.Errorf("expected compact season and episode, got %q", got[2])
+	}
+	if got := playButtonLabel(eps[2].Name, 2, false); got != "播放第10集" {
+		t.Errorf("selected play label = %q", got)
+	}
+	if got := episodeIndexByName(eps, "示例剧.s02e10.1080p"); got != 2 {
+		t.Errorf("source switch lost the selected season/episode: %d", got)
+	}
+	if got := episodeIndexByName(eps, "S03E10"); got != -1 {
+		t.Errorf("matched another season: %d", got)
+	}
+	eps = append(eps, catalog.Episode{Name: "示例剧.2024.S02E10.1080p", ID: "pan://quark?sid=test&fid=4"})
+	if got := episodeNames(eps); got[2] != eps[2].Name || got[3] != eps[3].Name {
+		t.Error("different versions of the same episode must remain distinguishable")
+	}
+}
+
+func TestPanLoginHint(t *testing.T) {
+	err := &library.Failure{Class: library.ClassAuth, Err: &pan.AuthRequiredError{Provider: pan.ProviderQuark, Reason: "private error"}}
+	want := "请到「设置 → 网盘账号」检查夸克网盘授权"
+	if playerErrorText(err) != want || detailErrorText(err) != want {
+		t.Errorf("missing drive-specific guidance: %q / %q", playerErrorText(err), detailErrorText(err))
 	}
 }
 

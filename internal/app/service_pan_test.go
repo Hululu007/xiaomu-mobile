@@ -74,6 +74,26 @@ func TestPanProvidersStateTransitions(t *testing.T) {
 	}
 }
 
+func TestPanQualityChangesWithoutRestart(t *testing.T) {
+	resetPanCredentials(t)
+	_, s := newTestService(t)
+	if err := s.SetSetting(SettingPlaybackQuality, "original"); err != nil {
+		t.Fatal(err)
+	}
+	if pan.DefaultCredentials().EffectiveQuality() != "original" {
+		t.Fatal("next episode would still use the startup quality")
+	}
+	if err := s.PanSaveCredential(t.Context(), pan.ProviderQuark, "session=example"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteSetting(SettingPlaybackQuality); err != nil {
+		t.Fatal(err)
+	}
+	if c := pan.DefaultCredentials(); c.EffectiveQuality() != "auto" || !c.Has(pan.ProviderQuark) {
+		t.Fatal("clearing quality should restore auto and preserve login")
+	}
+}
+
 func TestPanSaveCredentialValidation(t *testing.T) {
 	resetPanCredentials(t)
 	_, s := newTestService(t)

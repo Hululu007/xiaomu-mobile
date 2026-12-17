@@ -349,6 +349,23 @@ func TestClassifyPanAndAListSites(t *testing.T) {
 	}
 }
 
+func TestPanWebSiteArray(t *testing.T) {
+	for _, tc := range []struct {
+		ext  string
+		want Kind
+	}{
+		{`{"site":["","https://one.example.com/","https://two.example.com"],"danMu":1}`, KindPanWeb},
+		{`{"site":["file:///tmp/site","https://example.com/token.json","javascript:void(0)"]}`, KindCSP},
+		{`{"other":["https://example.com/"]}`, KindCSP},
+		{`{"site":[]}`, KindCSP},
+		{"https://example.com/token.json$$$db$$$1", KindCSP},
+	} {
+		if got := Classify(3, "csp_Wogg", tc.ext, ""); got != tc.want {
+			t.Errorf("Classify(%s) = %s, want %s", tc.ext, got, tc.want)
+		}
+	}
+}
+
 func TestFailedIPv6Connection(t *testing.T) {
 	for _, tc := range []struct {
 		ip   string
