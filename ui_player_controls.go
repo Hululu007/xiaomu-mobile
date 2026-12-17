@@ -80,7 +80,7 @@ func (p *playerState) restorePlaybackBrightness() {
 // Mobile MyGo also reports the foreground transition through OnActivate.
 func (s *shell) playbackActivated(visible bool) {
 	if visible {
-		s.setPlaybackInactive(false)
+		s.playbackForeground()
 	}
 }
 
@@ -94,6 +94,10 @@ func (s *shell) setPlaybackInactive(inactive bool) {
 		return
 	}
 	if inactive {
+		s.cancelPendingPiP()
+		s.pip.active = false
+		s.stopPiPFrames()
+		s.configurePiP(nil)
 		if p.canRecordPosition() {
 			p.startPos = p.vp.Position.Seconds()
 			if p.vp.Ended {

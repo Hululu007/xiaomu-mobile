@@ -15,7 +15,15 @@
          android:icon="${mygoIcon}"` + banner + security + `
          android:supportsRtl="true"
          android:enableOnBackInvokedCallback="true"
-@@ -563,6 +560,12 @@
+@@ -361,6 +358,7 @@
+         <activity
+             android:name="dev.mygo.MyGoActivity"
+             android:exported="true"
++            android:supportsPictureInPicture="true"
+             android:launchMode="singleTask"
+             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|fontScale|density|locale|layoutDirection"
+             android:windowSoftInputMode="adjustResize">
+@@ -563,6 +561,12 @@
  			files[filepath.Join("values-night", "mygo_splash_color.xml")] = color(o.SplashDark)
  		}
  		items = "        <item name=\"android:windowBackground\">@color/mygo_splash</item>\n"
@@ -28,7 +36,7 @@
  		v31 = "        <item name=\"android:windowSplashScreenBackground\">@color/mygo_splash</item>\n"
  	}
  	if o.HideSplashIcon {
-@@ -613,7 +616,7 @@
+@@ -613,7 +617,7 @@
  // system's default, https only.
  func writeAndroidNetworkSecurity(res string, hosts []string) error {
  	var b strings.Builder
@@ -37,7 +45,7 @@
  	for _, h := range hosts {
  		fmt.Fprintf(&b, "        <domain includeSubdomains=\"false\">%s</domain>\n", html.EscapeString(h))
  	}
-@@ -682,10 +685,9 @@
+@@ -682,10 +686,9 @@
  			return err
  		}
  	}

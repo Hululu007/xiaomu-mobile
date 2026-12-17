@@ -3,13 +3,28 @@ import UIKit
 final class PlaybackControlsPlugin: NSObject, MyGoPlugin {
     private var revision = 0
     private var originalBrightness: CGFloat?
+    private var pipRevision = 0
+    private var pip: PlaybackPiP?
 
     func call(_ method: String, _ args: [String: Any], _ reply: @escaping PluginReply) {
         let screen = PluginHost.window?.windowScene?.screen ?? UIScreen.main
         let next = args["revision"] as? Int ?? 0
         switch method {
+        case "pictureInPicture":
+            guard next > pipRevision else {
+                reply(.success(false))
+                return
+            }
+            pipRevision = next
+            pip?.stop()
+            pip = nil
+            if args["enabled"] as? Bool == true {
+                pip = PlaybackPiP(revision: next, mpv: args["mpv"] as? Bool == true)
+            }
+            reply(.success(pip != nil))
+            return
         case "prepareResumeFrame":
-            if let player = resumeVideoPlayer(), let item = player.currentItem {
+            if let player = playbackVideoLayer()?.player, let item = player.currentItem {
                 _ = resumeVideoOutput(item)
             }
         case "resumeFrame":

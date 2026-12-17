@@ -52,11 +52,13 @@ type shell struct {
 	media  *mediaState
 
 	playbackInactive bool
+	pip              pictureInPicture
 	favoriteWrites   map[string]*detailFavoriteWrite
 }
 
 func newShell(a *app.App) *shell {
 	sh := &shell{svc: a.Service, playback: a.Playback}
+	sh.pip.separateLayer = runtime.GOOS == "ios"
 	if a.TemporaryCredentials() {
 		sh.credentialNotice = "系统安全存储暂时不可用。本次登录仅在应用运行期间有效，重启后需重新登录。"
 	}
@@ -142,6 +144,9 @@ func (s *shell) page() {
 	page.Style(style.Padding(func() style.Edges {
 		in := c.SafeArea().Get()
 		if s.player != nil {
+			if s.pip.active && !s.pip.separateLayer {
+				return style.Pad(0)
+			}
 			if s.player.fullscreen {
 				return style.Pad(fullscreenTopInset(runtime.GOOS, c.Size().Get(), in.Top), 0, 0, 0)
 			}
@@ -153,6 +158,15 @@ func (s *shell) page() {
 		// Overlay pages replace the tabs wholesale; the tab
 		// states underneath stay alive for the return.
 		if s.player != nil {
+			if s.pip.active && !s.pip.separateLayer {
+				size := c.Size().Peek()
+				ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(colVideoBG)).Children(func() {
+					if s.player.player != nil {
+						playerVideo(s.player, size.Width, size.Height)
+					}
+				})
+				return
+			}
 			s.playerView()
 			return
 		}

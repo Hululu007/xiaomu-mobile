@@ -91,6 +91,31 @@ func TestDanmakuMatchAmbiguous(t *testing.T) {
 	}
 }
 
+func TestDanmakuDirectSeriesLabels(t *testing.T) {
+	body := `{"errorCode":0,"animes":[
+		{"animeId":"show:qq","animeTitle":"示例剧 (2026) 【电视剧】 from qq","episodes":[{"episodeId":103,"episodeTitle":"【腾讯】 第2集"}]},
+		{"animeId":"show:youku","animeTitle":"示例剧 (2026) 【电视剧】 from youku","episodes":[{"episodeId":201,"episodeTitle":"【优酷】 第2集"}]}]}`
+	s := danmakuTestService(t, danmakuTestServer(t, body))
+	got, err := s.DanmakuMatch(t.Context(), "示例剧", "第二集")
+	if err != nil || got.Episode == nil || got.Episode.ID != "103" || len(got.Comments) == 0 {
+		t.Fatalf("direct match = %+v, err = %v", got, err)
+	}
+	for _, name := range []string{"第二集", "S01E02", "风起"} {
+		got, err = s.DanmakuMatchSeries(t.Context(), "示例", name, 1, "show:youku")
+		if err != nil || got.Episode == nil || got.Episode.ID != "201" || len(got.Comments) != 1 || got.Comments[0].Text != "候选弹幕" {
+			t.Fatalf("preferred series for %q = %+v, err = %v", name, got, err)
+		}
+	}
+	got, err = s.DanmakuMatchSeries(t.Context(), "示例剧", "第2集", 1, "other:youku")
+	if err != nil || got.Status != DanmakuCandidates || len(got.Comments) != 0 {
+		t.Fatalf("lost selection silently switched series: %+v, err = %v", got, err)
+	}
+	got, err = s.DanmakuMatchSeries(t.Context(), "示例剧", "第4集", 1, "show:youku")
+	if err != nil || got.Status != DanmakuEmpty || len(got.Comments) != 0 {
+		t.Fatalf("missing episode used playlist position: %+v, err = %v", got, err)
+	}
+}
+
 func TestDanmakuMatchEmpty(t *testing.T) {
 	s := danmakuTestService(t, danmakuTestServer(t, `{"errorCode":0,"animes":[]}`))
 	result, err := s.DanmakuMatch(context.Background(), "示例剧", "第3集")

@@ -79,8 +79,11 @@ func main() {
 	mygo.App.OnQuit(func() { a.Close() })
 
 	sh := newShell(a)
-	mygo.App.OnDidResignActive(func() { sh.setPlaybackInactive(true) })
-	mygo.App.OnDidBecomeActive(func() { sh.setPlaybackInactive(false) })
+	mygo.Native("playbackcontrols").On("pictureInPicture", sh.pictureInPictureEvent)
+	mygo.App.OnDidResignActive(sh.playbackResigned)
+	mygo.App.OnDidBecomeActive(sh.playbackForeground)
+	mygo.Power.OnSuspend(sh.playbackSuspended)
+	mygo.Power.OnLockScreen(func() { sh.setPlaybackInactive(true) })
 	mygo.App.OnActivate(sh.playbackActivated)
 	mygo.App.WhenReady(func() {
 		if cacheDir, err := mygo.App.Path(mygo.PathCache); err == nil && cacheDir != "" {

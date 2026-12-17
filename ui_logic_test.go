@@ -527,6 +527,40 @@ func TestEstimatedMediaPosition(t *testing.T) {
 	}
 }
 
+func TestDanmakuFollowsSelectionWithinPlayer(t *testing.T) {
+	p := &playerState{
+		title: "示例剧 高清", dmPrefs: defaultDanmakuPrefs(),
+		detail: catalog.Detail{Sources: []catalog.Source{{Episodes: []catalog.Episode{
+			{Name: "第1集"}, {Name: "第2集"}, {Name: "第5集"},
+		}}}},
+	}
+	s := &shell{player: p}
+	first := p.beginPlayerRequest()
+	defer func() { p.cancel() }()
+	p.syncDanmakuQuery()
+	p.dmListTitle, p.dmQuery = "示例剧", "尚未搜索的输入"
+	cand := danmaku.Episode{ID: "101", AnimeID: "show:youku", Name: "【优酷】 第1集"}
+	s.useDanmaku(p, cand, []danmaku.Comment{{Text: "第一集"}}, p.dmListTitle)
+	for i, want := range []string{"2", "5"} {
+		p.epIdx = i + 1
+		p.beginPlayerRequest()
+		s.resetEpisodeDanmaku(p)
+		p.syncDanmakuQuery()
+		if first.Err() != context.Canceled || len(p.dmRaw) != 0 || p.dmSource.ID != "" || p.dmCounts != nil {
+			t.Fatal("previous request or comments survived the episode change")
+		}
+		if p.dmQuery != "示例剧" || p.dmEp != want || p.dmSeriesID != cand.AnimeID {
+			t.Fatalf("episode %s: query %q number %q series %q", want, p.dmQuery, p.dmEp, p.dmSeriesID)
+		}
+		cand.ID = "10" + want
+		s.useDanmaku(p, cand, []danmaku.Comment{{Text: "本集"}}, "")
+	}
+	next := &playerState{title: "另一部剧"}
+	if next.danmakuTitle() != next.title || next.dmSeriesID != "" {
+		t.Fatal("a new player inherited the previous show's selection")
+	}
+}
+
 func TestDanmakuPrefsAndFilter(t *testing.T) {
 	p := danmakuPrefs{Size: 99, Opacity: 2, Speed: 9, Area: 0, Density: "x"}.normalized()
 	if p.Size != danmakuDefaultSize || p.Opacity != danmakuDefaultOpacity || p.Speed != 0.5 || p.Area != 0.5 || p.Density != "" {

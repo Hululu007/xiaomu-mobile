@@ -1,20 +1,30 @@
 package dev.mygo
 
+import android.app.PictureInPictureParams
 import android.content.Context
+import android.content.pm.PackageManager
 import android.media.AudioManager
+import android.os.Build
 import android.provider.Settings
 import android.graphics.Bitmap
 import android.util.Base64
+import android.util.Rational
 import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
+import androidx.activity.ComponentActivity
 import java.io.ByteArrayOutputStream
+import java.lang.ref.WeakReference
 import kotlin.math.roundToInt
 import org.json.JSONObject
 
 class PlaybackControlsPlugin : MyGoPlugin {
     private var brightnessRevision = 0L
     private var volumeRevision = 0L
+    private var pipRevision = 0L
+    private var pipActivity = WeakReference<ComponentActivity>(null)
+    private var pipEnabled = false
+    private var pipParams = PictureInPictureParams.Builder().build()
 
     override fun call(method: String, args: JSONObject, reply: PluginReply) {
         val activity = PluginHost.activity
@@ -27,6 +37,10 @@ class PlaybackControlsPlugin : MyGoPlugin {
         val stream = AudioManager.STREAM_MUSIC
         val revision = args.optLong("revision")
         when (method) {
+            "pictureInPicture" -> if (revision > pipRevision && activity is ComponentActivity) {
+                pipRevision = revision
+                updatePictureInPicture(activity, args)
+            }
             "resumeFrame" -> {
                 captureResumeFrame(window.decorView, args, reply)
                 return
@@ -62,6 +76,36 @@ class PlaybackControlsPlugin : MyGoPlugin {
             }
         }
         reply.success(null)
+    }
+
+    private fun updatePictureInPicture(activity: ComponentActivity, args: JSONObject) {
+        if (!activity.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
+        if (pipActivity.get() !== activity) {
+            pipActivity = WeakReference(activity)
+            activity.addOnPictureInPictureModeChangedListener {
+                if (pipActivity.get() === activity) {
+                    PluginHost.emit("playbackcontrols", "pictureInPicture",
+                        mapOf("active" to it.isInPictureInPictureMode, "revision" to pipRevision))
+                }
+            }
+            if (Build.VERSION.SDK_INT < 31) {
+                activity.addOnUserLeaveHintListener {
+                    if (pipActivity.get() === activity && pipEnabled && !activity.isFinishing) {
+                        // The system or the user can still deny entry.
+                        runCatching { activity.enterPictureInPictureMode(pipParams) }
+                    }
+                }
+            }
+        }
+        pipEnabled = args.optBoolean("enabled")
+        val builder = PictureInPictureParams.Builder()
+        if (pipEnabled) {
+            val ratio = args.optDouble("width") / args.optDouble("height")
+            builder.setAspectRatio(Rational((ratio.coerceIn(0.42, 2.38) * 1000).roundToInt(), 1000))
+        }
+        if (Build.VERSION.SDK_INT >= 31) builder.setAutoEnterEnabled(pipEnabled)
+        pipParams = builder.build()
+        activity.setPictureInPictureParams(pipParams)
     }
 
     private fun captureResumeFrame(root: View, args: JSONObject, reply: PluginReply) {

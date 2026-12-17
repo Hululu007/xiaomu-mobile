@@ -60,15 +60,6 @@ type DanmakuResult struct {
 	Comments   []danmaku.Comment
 }
 
-// DanmakuMatch runs the desktop's automatic flow: search by title
-// (and episode number when the episode name carries one), filter
-// to that episode, auto-match with the desktop matcher, and load
-// the matched episode's comments. When the match succeeds but the
-// comment download fails, the result keeps the matched episode and
-// candidates with Status DanmakuCandidates alongside the error —
-// the desktop keeps its candidate list on failure the same way.
-// episode may be a plain number ("3"), a name ("第3集", "EP03",
-// a variety date), or "" for a single-episode title.
 func (s *Service) searchDanmaku(ctx context.Context, title, episode string, filterOnlyPositive bool) (danmakuSource, []danmaku.Episode, error) {
 	title = strings.TrimSpace(title)
 	if title == "" {
@@ -93,16 +84,27 @@ func (s *Service) searchDanmaku(ctx context.Context, title, episode string, filt
 	return client, episodes, nil
 }
 
+// DanmakuMatch matches a title and episode without a previous selection.
 func (s *Service) DanmakuMatch(ctx context.Context, title, episode string) (DanmakuResult, error) {
+	return s.DanmakuMatchSeries(ctx, title, episode, -1, "")
+}
+
+// DanmakuMatchSeries follows a selected series, never its old episode ID.
+// The zero-based playlist index is a fallback for episodes with only a title.
+func (s *Service) DanmakuMatchSeries(ctx context.Context, title, episode string, index int, preferred string) (DanmakuResult, error) {
 	episode = strings.TrimSpace(episode)
-	client, episodes, err := s.searchDanmaku(ctx, title, episode, true)
+	search := episode
+	if index >= 0 && danmakuNumber(episode) == 0 && danmakuDateKey(episode) == "" {
+		search = strconv.Itoa(index + 1)
+	}
+	client, episodes, err := s.searchDanmaku(ctx, title, search, true)
 	if err != nil {
 		return DanmakuResult{}, err
 	}
 	if len(episodes) == 0 {
 		return DanmakuResult{Status: DanmakuEmpty}, nil
 	}
-	selected, matched := matchDanmakuEpisodeWithMeta(episodes, strings.TrimSpace(title), "", episode, -1, episode == "", "")
+	selected, matched := matchDanmakuEpisodeWithMeta(episodes, strings.TrimSpace(title), "", episode, index, index < 0 && episode == "", preferred)
 	if !matched {
 		return DanmakuResult{Status: DanmakuCandidates, Candidates: episodes}, nil
 	}

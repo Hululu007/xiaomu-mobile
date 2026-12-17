@@ -3,6 +3,7 @@ package main
 import (
 	"runtime"
 	"slices"
+	"sync"
 	"time"
 
 	mpv "github.com/arixbit/mygo-player"
@@ -41,6 +42,7 @@ type mpvVideo struct {
 	onState func(videoplayer.State) // UI thread only
 	cached  *ui.Signal[[]mpv.CacheRange]
 	buffer  rebufferPolicy
+	pipMu   sync.Mutex // serialize overlapping PiP enter/leave transitions
 }
 
 func openVideo(win *mygo.Window, url string, autoplay, live bool) (videoEngine, error) {
@@ -68,9 +70,17 @@ func openMPV(win *mygo.Window, url string, opts mpv.OpenOptions, live bool) (*mp
 		v.cached = ui.NewSignalFunc([]mpv.CacheRange(nil), slices.Equal[[]mpv.CacheRange])
 	}
 	preventSleep := false
+	// iOS reports a suspend even while PiP is visible. The shell handles
+	// lock and background pauses there, independently of the GLES guard.
+	pauseOnLock := runtime.GOOS != "ios"
+	extra := mpvExtraOptions(live, opts.NetworkAcceleration)
+	if runtime.GOOS == "ios" {
+		extra["screenshot-sw"] = "yes"
+	}
 	player, err := mpv.New(mpv.Options{
-		PreventSleep: &preventSleep,
-		ExtraOptions: mpvExtraOptions(live, opts.NetworkAcceleration),
+		PreventSleep:      &preventSleep,
+		PauseOnLockScreen: &pauseOnLock,
+		ExtraOptions:      extra,
 		OnStateChange: func() {
 			// Close waits for the mpv event loop. Never make that loop wait
 			// for the UI thread, even when Open reports a change inline.
