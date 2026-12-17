@@ -19,7 +19,9 @@ final class PlaybackControlsPlugin: NSObject, MyGoPlugin {
             pip?.stop()
             pip = nil
             if args["enabled"] as? Bool == true {
-                pip = PlaybackPiP(revision: next, mpv: args["mpv"] as? Bool == true)
+                pip = PlaybackPiP(revision: next, mpv: args["mpv"] as? Bool == true,
+                                  live: args["live"] as? Bool == true)
+                pip?.updateTime(position: args["position"] as? Double ?? 0, duration: args["duration"] as? Double ?? 0)
             }
             reply(.success(pip != nil))
             return
