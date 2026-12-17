@@ -126,6 +126,11 @@ type playerState struct {
 	dmOffset     float64 // seconds, session-only
 	dmCounts     map[string]int
 	dmCounting   int
+
+	dmListTitle   string // query that produced the list, independent of later edits
+	dmSeriesTitle string // manual choice, scoped to this player
+	dmSeriesID    string
+
 	// anchorPos was vp.Position at anchorAt. Between the player's
 	// few-times-a-second reports, danmaku keeps moving from this.
 	anchorPos       time.Duration
@@ -247,11 +252,7 @@ func (s *shell) openEpisode(p *playerState, keepStartPosition bool) {
 	p.seeked = false
 	p.resumeTarget = 0
 	p.vp = videoplayer.State{}
-	p.dmStatus = danmakuStatusText("", 0, nil)
-	p.dmSource, p.dmSuggested, p.dmCandidates = danmaku.Episode{}, nil, nil
-	p.dmSearching, p.dmPicking = false, false
-	p.dmCounts, p.dmCounting = nil, 0
-	s.setDanmakuComments(p, nil)
+	s.resetEpisodeDanmaku(p)
 	var req playback.EpisodeRequest
 	var siteVideoID string
 	ep, _ := p.currentEpisode()
@@ -297,13 +298,16 @@ func (s *shell) openEpisode(p *playerState, keepStartPosition bool) {
 			if err != nil {
 				if ctx.Err() == nil {
 					p.openFailed(err)
+					if s.pip.active && s.pip.separateLayer {
+						s.setPlaybackInactive(true)
+					}
 				}
 				return
 			}
 			p.opened = opened
 			p.startPos = startPosition
 			s.startEngine(p, opened)
-			if p.player == nil {
+			if p.player == nil || p.openErr != "" {
 				return
 			}
 			if p.mediaSession != nil {
@@ -330,13 +334,27 @@ func (s *shell) openEpisode(p *playerState, keepStartPosition bool) {
 	})
 }
 
-// startEngine creates one player per opened stream.
+// iOS cannot create another GLES context in the background. While its
+// sample layer is active, load the next episode into the existing player.
 func (s *shell) startEngine(p *playerState, opened *playback.Opened) {
 	if s.win == nil {
 		p.openErr = "播放器还没准备好"
 		return
 	}
 	autoplay := !s.playbackInactive && !p.backgroundPaused
+	if video, ok := p.player.(*mpvVideo); ok {
+		if err := video.Open(opened.URL, mpvOpenOptions(autoplay, p.live, mygo.Network.Status())); err != nil {
+			p.openErr = playerErrorText(err)
+			s.setPlaybackInactive(true)
+			return
+		}
+		s.attachEngine(p, video, autoplay)
+		return
+	}
+	if s.pip.separateLayer && s.pip.resigned {
+		p.openErr = "回到前台后重试播放"
+		return
+	}
 	player, err := openVideo(s.win, opened.URL, autoplay, p.live)
 	if err != nil {
 		if errors.Is(err, errors.ErrUnsupported) {
@@ -357,7 +375,7 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 			player.SetVolume(p.playerVolume())
 		}
 	}
-	p.updateScreenAwake(autoplay, mygo.Power.KeepAwake)
+	p.updateScreenAwake(autoplay && !s.pip.resigned, mygo.Power.KeepAwake)
 	s.loadPlaybackLevels(p)
 	win := s.win
 	player.OnState(func(st videoplayer.State) {
@@ -368,7 +386,10 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 		// A loadfile command can succeed before the demuxer opens the stream.
 		// Fall back once, before playback starts, without reopening the session.
 		_, system := player.(*systemVideo)
-		if !system && st.Error != "" && !p.vp.Ready && p.opened != nil {
+		if st.Error != "" && s.pip.active && s.pip.separateLayer {
+			s.setPlaybackInactive(true)
+		}
+		if !system && st.Error != "" && !p.vp.Ready && p.opened != nil && !s.playbackInactive {
 			play := p.playRequested() && !s.playbackInactive && !p.backgroundPaused
 			player.Destroy()
 			p.player = nil
@@ -402,7 +423,8 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 		}
 		wasBuffering := p.playRequested() && !p.bufferAfter.IsZero() && !now.Before(p.bufferAfter)
 		p.updatePlaybackProgress(st, now)
-		p.updateScreenAwake(p.playRequested() && !s.playbackInactive, mygo.Power.KeepAwake)
+		p.updateScreenAwake(p.playRequested() && !s.playbackInactive && !s.pip.resigned, mygo.Power.KeepAwake)
+		s.syncPiP(p)
 		clockJumped := p.syncPlaybackClock(prev, st, now)
 		p.seekPos = st.Position.Seconds()
 		if p.seekValue != nil && !p.seekDragging {
@@ -444,6 +466,9 @@ func playerLayoutChanged(prev, st videoplayer.State) bool {
 func (s *shell) advanceEpisode(p *playerState) {
 	line, ok := p.currentLine()
 	if !ok || p.epIdx+1 >= len(line.Episodes) {
+		if s.pip.active && s.pip.separateLayer {
+			s.setPlaybackInactive(true)
+		}
 		return
 	}
 	s.switchPlayerEpisode(p.epIdx + 1)
@@ -455,7 +480,13 @@ func (s *shell) switchPlayerEpisode(idx int) {
 	if p == nil || p.closing || p.live || p.needsSourceDetail {
 		return
 	}
-	s.teardownEngine(p)
+	if video, ok := p.player.(*mpvVideo); ok && s.pip.active && s.pip.separateLayer {
+		video.OnState(nil)
+		_ = video.Stop()
+		s.finishEpisode(p, nil, true)
+	} else {
+		s.teardownEngine(p)
+	}
 	p.epIdx = idx
 	p.startPos = 0
 	s.openCurrentEpisode(p)
@@ -536,6 +567,16 @@ func (s *shell) teardownEngine(p *playerState) {
 }
 
 func (s *shell) teardownEngineWithThumbnail(p *playerState, thumbnail []byte) {
+	s.cancelPendingPiP()
+	s.stopPiPFrames()
+	s.configurePiP(nil)
+	if s.pip.separateLayer {
+		s.pip.active = false
+	}
+	s.finishEpisode(p, thumbnail, false)
+}
+
+func (s *shell) finishEpisode(p *playerState, thumbnail []byte, keepEngine bool) {
 	p.pictureTap = pictureTap{}
 	p.pictureInput = pictureGesture{}
 	p.bufferAfter = time.Time{}
@@ -547,7 +588,7 @@ func (s *shell) teardownEngineWithThumbnail(p *playerState, thumbnail []byte) {
 		}
 		p.recorder = nil
 	}
-	if p.player != nil {
+	if p.player != nil && !keepEngine {
 		p.player.Destroy()
 		p.player = nil
 	}
@@ -574,6 +615,7 @@ func (s *shell) closePlayer() {
 		return
 	}
 	p.closing = true
+	s.configurePiP(nil)
 	if p.resumeLookupCancel != nil {
 		p.resumeLookupCancel()
 	}
@@ -608,6 +650,7 @@ func (s *shell) finishClosePlayer(p *playerState, thumbnail []byte) {
 		s.exitFullscreen(p)
 	}
 	s.player = nil
+	s.pip.active = false
 	s.loadContinueWatching()
 }
 
@@ -633,21 +676,47 @@ func (s *shell) loadDanmakuPrefs(p *playerState) {
 	p.dmScreen.SetDensity(rows, gap)
 }
 
-// loadDanmaku runs the desktop order: the site's own danmaku
-// address first, then title+episode matching.
+// Only the search title and series preference survive a change of episode.
+func (s *shell) resetEpisodeDanmaku(p *playerState) {
+	p.dmStatus = danmakuStatusText("", 0, nil)
+	p.dmSource, p.dmSuggested, p.dmCandidates = danmaku.Episode{}, nil, nil
+	p.dmListTitle, p.dmQueryKey = "", ""
+	p.dmSearching, p.dmPicking = false, false
+	p.dmCounts, p.dmCounting = nil, 0
+	s.setDanmakuComments(p, nil)
+}
+
+func (s *shell) useDanmaku(p *playerState, episode danmaku.Episode, comments []danmaku.Comment, manualTitle string) {
+	s.setDanmakuComments(p, comments)
+	p.dmSource, p.dmStatus, p.dmSuggested = episode, "", nil
+	p.dmSeriesID = episode.AnimeID
+	if manualTitle != "" {
+		p.dmSeriesTitle = manualTitle
+	}
+	p.rememberDanmakuCount(episode.ID, len(comments))
+}
+
+// An explicit choice takes priority over a site's own track on later episodes.
 func (s *shell) loadDanmaku(p *playerState, opened *playback.Opened) {
 	if !p.dmPrefs.Enabled {
 		p.dmStatus = "弹幕已关闭"
 		return
 	}
 	ep, _ := p.currentEpisode()
-	title, epName := p.title, ep.Name
-	ctx := p.episodeCtx
+	title, epName, preferred := p.danmakuTitle(), ep.Name, p.dmSeriesID
+	index := -1
+	if line, ok := p.currentLine(); ok && len(line.Episodes) > 1 {
+		index = p.epIdx
+	}
+	useSource := p.dmSeriesTitle == "" && opened.Danmaku != ""
+	episodeCtx, listTitle := p.episodeCtx, p.dmListTitle
 	go logging.Guard("loadDanmaku", func() {
-		if opened.Danmaku != "" {
+		ctx, cancel := context.WithTimeout(episodeCtx, 60*time.Second)
+		defer cancel()
+		if useSource {
 			if comments, err := s.svc.DanmakuLoadSource(ctx, opened.Danmaku); err == nil && len(comments) > 0 {
 				s.update(func() {
-					if s.player == p && p.opened == opened && len(p.dmRaw) == 0 {
+					if s.player == p && p.episodeCtx == episodeCtx && p.opened == opened && len(p.dmRaw) == 0 {
 						s.setDanmakuComments(p, comments)
 						p.dmSource, p.dmStatus = danmaku.Episode{Anime: title, Name: epName}, ""
 					}
@@ -655,18 +724,17 @@ func (s *shell) loadDanmaku(p *playerState, opened *playback.Opened) {
 				return
 			}
 		}
-		result, err := s.svc.DanmakuMatch(ctx, title, epName)
+		result, err := s.svc.DanmakuMatchSeries(ctx, title, epName, index, preferred)
 		s.update(func() {
-			if s.player != p || p.opened != opened || len(p.dmRaw) > 0 {
+			if s.player != p || p.episodeCtx != episodeCtx || p.opened != opened || len(p.dmRaw) > 0 || p.dmListTitle != listTitle {
 				return
 			}
+			p.dmListTitle = title
 			p.dmCandidates = result.Candidates
 			p.dmSuggested = result.Episode
 			p.dmStatus = danmakuStatusText(result.Status, len(result.Comments), err)
 			if err == nil && result.Status == app.DanmakuMatched && len(result.Comments) > 0 {
-				s.setDanmakuComments(p, result.Comments)
-				p.dmSource, p.dmStatus, p.dmSuggested = *result.Episode, "", nil
-				p.rememberDanmakuCount(p.dmSource.ID, len(result.Comments))
+				s.useDanmaku(p, *result.Episode, result.Comments, "")
 			}
 		})
 	})
@@ -926,7 +994,8 @@ func (s *shell) togglePlay(p *playerState) {
 		p.player.SetVolume(p.playerVolume())
 		p.player.Play()
 	}
-	p.updateScreenAwake(p.playRequested(), mygo.Power.KeepAwake)
+	p.updateScreenAwake(p.playRequested() && !s.pip.resigned, mygo.Power.KeepAwake)
+	s.syncPiP(p)
 	s.refresh()
 }
 
@@ -1656,6 +1725,13 @@ func (s *shell) panelBody(p *playerState) {
 	}
 }
 
+func (p *playerState) danmakuTitle() string {
+	if p.dmSeriesTitle != "" {
+		return p.dmSeriesTitle
+	}
+	return p.title
+}
+
 func (p *playerState) syncDanmakuQuery() {
 	if p.live {
 		return
@@ -1669,7 +1745,7 @@ func (p *playerState) syncDanmakuQuery() {
 		return
 	}
 	p.dmQueryKey = key
-	p.dmQuery = p.title
+	p.dmQuery = p.danmakuTitle()
 	n := p.epIdx + 1
 	if ok {
 		if got := episodeNumberOf(ep.Name); got > 0 {
@@ -1938,7 +2014,7 @@ func (s *shell) searchDanmaku(p *playerState) {
 				p.dmStatus = "搜索失败，检查网络后重试"
 				return
 			}
-			p.dmCandidates = candidates
+			p.dmCandidates, p.dmListTitle = candidates, title
 			for id, count := range p.dmCounts {
 				if count == danmakuCountUnavailable {
 					delete(p.dmCounts, id)
@@ -1956,6 +2032,10 @@ func (s *shell) pickDanmakuCandidate(p *playerState, cand danmaku.Episode) {
 		return
 	}
 	p.dmPicking = true
+	title := p.dmListTitle
+	if title == "" {
+		title = p.danmakuTitle()
+	}
 	ctx := p.episodeCtx
 	panel := p.panel
 	go logging.Guard("pickDanmakuCandidate", func() {
@@ -1970,9 +2050,7 @@ func (s *shell) pickDanmakuCandidate(p *playerState, cand danmaku.Episode) {
 				p.dmStatus = "弹幕没拉到，检查网络后重试"
 				return
 			}
-			s.setDanmakuComments(p, comments)
-			p.dmSource, p.dmStatus = cand, ""
-			p.rememberDanmakuCount(cand.ID, len(comments))
+			s.useDanmaku(p, cand, comments, title)
 			if !p.dmPrefs.Enabled {
 				p.dmPrefs.Enabled = true
 				s.saveSetting(app.SettingDanmakuEnabled, true)

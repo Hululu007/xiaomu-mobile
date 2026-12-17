@@ -4,11 +4,11 @@ import UIKit
 
 private let resumeImageContext = CIContext()
 
-func resumeVideoPlayer() -> AVPlayer? {
-    func find(_ view: UIView) -> [AVPlayer] {
+func playbackVideoLayer() -> AVPlayerLayer? {
+    func find(_ view: UIView) -> [AVPlayerLayer] {
         guard !view.isHidden else { return [] }
-        if let layer = view.layer as? AVPlayerLayer, let player = layer.player {
-            return [player]
+        if let layer = view.layer as? AVPlayerLayer, layer.player != nil {
+            return [layer]
         }
         return view.subviews.flatMap(find)
     }
@@ -29,7 +29,7 @@ func resumeVideoOutput(_ item: AVPlayerItem) -> AVPlayerItemVideoOutput {
 }
 
 func captureResumeVideoFrame(_ reply: @escaping PluginReply) {
-    guard let player = resumeVideoPlayer(), let item = player.currentItem else {
+    guard let player = playbackVideoLayer()?.player, let item = player.currentItem else {
         reply(.success(nil))
         return
     }

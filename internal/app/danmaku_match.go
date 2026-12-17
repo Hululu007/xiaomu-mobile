@@ -23,14 +23,14 @@ var (
 	danmakuNamedEpisode    = regexp.MustCompile(`第\s*0*([0-9]+)\s*[集话話期]`)
 	danmakuChineseEpisode  = regexp.MustCompile(`第\s*([一二三四五六七八九十两百零〇]+)\s*[集话話期]`)
 	danmakuTaggedEpisode   = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:s[0-9]+[\s._-]*)?(?:ep(?:isode)?[\s._-]*|e\s*)0*([0-9]+)(?:[^a-z0-9]|$)`)
-	danmakuLeadingTag      = regexp.MustCompile(`^(?:\s*]+】\s*)+`)
+	danmakuLeadingTag      = regexp.MustCompile(`^(?:\s*【[^】]+】\s*)+`)
 	danmakuDatePattern     = regexp.MustCompile(`(?:^|[^0-9])((?:19|20)[0-9]{2})[-./]?([01][0-9])[-./]?([0-3][0-9])(?:$|[^0-9])`)
 	danmakuLeadingDate     = regexp.MustCompile(`^(?:19|20)[0-9]{2}[-./]?[01][0-9][-./]?[0-3][0-9](?:$|[^0-9])`)
 	danmakuPartAfterMarker = regexp.MustCompile(`(?:第\s*(?:[0-9]+|[一二三四五六七八九十两百零〇]+)\s*[集话話期]|(?:19|20)[0-9]{2}[-./]?[01][0-9][-./]?[0-3][0-9]\s*期?)\s*[（(\[]?\s*([上中下])\s*[)）\]]?(?:$|[\s：:·._\-（(【\[纯加特花会先])`)
 	danmakuPartStandalone  = regexp.MustCompile(`(?:^|[\s（(\[])([上中下])(?:期|集|篇|部|半部)?(?:[)）\]]|$)`)
 	danmakuYearSuffix      = regexp.MustCompile(`\s*[（(]([0-9]{4})[)）]\s*$`)
 	danmakuYearPattern     = regexp.MustCompile(`\b(19[0-9]{2}|20[0-9]{2})\b`)
-	danmakuProviderSuffix  = regexp.MustCompile(`(?i)\s*]+】\s*from\s+[a-z0-9_-]+\s*$`)
+	danmakuProviderSuffix  = regexp.MustCompile(`(?i)\s*【[^】]+】\s*from\s+[a-z0-9_-]+\s*$`)
 )
 
 func danmakuNumber(name string) int {

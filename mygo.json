@@ -13,6 +13,7 @@
   "icon": "resources/icon.png",
   "ios": {
     "distribution": "unsigned",
+    "backgroundModes": ["audio"],
     "infoPlist": {
       "CFBundleDisplayName": "小幕",
       "CFBundleName": "小幕"
