@@ -49,11 +49,14 @@ internal fun search(spider: Spider, key: String, quick: Boolean, page: String): 
 internal class BadProxy : Exception()
 
 internal fun proxyResponse(parts: Array<out Any?>?): String {
-    val body = parts?.getOrNull(2) as? InputStream ?: throw BadProxy()
-    return body.use {
-        val status = parts[0] as? Int ?: throw BadProxy()
-        val mime = parts[1] as? String ?: throw BadProxy()
+    val rawBody = parts?.getOrNull(2)
+    val stream = rawBody as? InputStream
+    try {
+        val status = parts?.getOrNull(0) as? Int ?: throw BadProxy()
+        val mime = parts.getOrNull(1) as? String ?: throw BadProxy()
         if (status !in 200..599 || !safeValue(mime) || mime.length > 1024) throw BadProxy()
+        if (stream == null && (rawBody != null ||
+                status !in setOf(204, 301, 302, 303, 304, 307, 308))) throw BadProxy()
         val headers = JsonObject()
         var remaining = HEADER_LIMIT
         val extra = parts.getOrNull(3)
@@ -68,12 +71,15 @@ internal fun proxyResponse(parts: Array<out Any?>?): String {
                 headers.addProperty(key, value)
             }
         }
-        JsonObject().apply {
+        val data = stream?.bounded(BODY_LIMIT) ?: ByteArray(0)
+        return JsonObject().apply {
             addProperty("status", status)
             addProperty("mime", mime)
             add("headers", headers)
-            addProperty("body", Base64.getEncoder().encodeToString(it.bounded(BODY_LIMIT)))
+            addProperty("body", Base64.getEncoder().encodeToString(data))
         }.toString()
+    } finally {
+        runCatching { stream?.close() }
     }
 }
 

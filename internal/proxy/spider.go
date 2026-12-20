@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/arixbit/xiaomu-mobile/internal/httpx"
+	"github.com/arixbit/xiaomu-mobile/internal/urljoin"
 )
 
 const SpiderPrefix = "proxy://"
@@ -128,6 +129,28 @@ func (s *proxySession) serveSpider(w http.ResponseWriter, r *http.Request, targe
 				return
 			}
 		}
+		if isRedirectStatus(res.Status) {
+			next, ok := resolveSpiderRedirect(params["url"], h.Get("Location"))
+			if !ok {
+				http.Error(w, "invalid spider redirect", http.StatusBadGateway)
+				return
+			}
+			rewritten := wrap(next)
+			if strings.HasSuffix(rewritten, "/invalid") {
+				http.Error(w, "invalid spider redirect", http.StatusBadGateway)
+				return
+			}
+			w.Header().Set("Location", rewritten)
+			if r.Method != http.MethodHead {
+				h.Del("Content-Length")
+			}
+			copyMediaHeaders(w.Header(), h)
+			w.WriteHeader(res.Status)
+			if r.Method != http.MethodHead {
+				_, _ = w.Write(res.Body)
+			}
+			return
+		}
 		if r.Method != http.MethodHead {
 			h.Del("Content-Length")
 		}
@@ -138,6 +161,31 @@ func (s *proxySession) serveSpider(w http.ResponseWriter, r *http.Request, targe
 		}
 		return
 	}
+}
+
+func isRedirectStatus(code int) bool {
+	switch code {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
+		http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		return true
+	}
+	return false
+}
+
+func resolveSpiderRedirect(base, location string) (string, bool) {
+	loc := strings.TrimSpace(location)
+	if loc == "" {
+		return "", false
+	}
+	next := loc
+	if !strings.HasPrefix(next, SpiderPrefix) && httpx.PublicHTTPS(base) {
+		next = urljoin.Join(base, next)
+	}
+	if strings.HasPrefix(next, SpiderPrefix) {
+		_, err := SpiderParams(next)
+		return next, err == nil
+	}
+	return next, httpx.PublicHTTPS(next)
 }
 
 // Content-encoded bytes could hide a playlist from URL rewriting.

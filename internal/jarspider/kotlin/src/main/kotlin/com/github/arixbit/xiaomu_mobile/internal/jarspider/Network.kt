@@ -39,6 +39,17 @@ private fun decode(raw: String): Headers = Headers.Builder().apply {
     }
 }.build()
 
+private fun decodeResponseHeaders(raw: String): Headers = Headers.Builder().apply {
+    for (line in raw.lineSequence()) {
+        if (line.isEmpty()) continue
+        val i = line.indexOf(':')
+        require(i > 0)
+        val value = line.substring(i + 1)
+        require(value.all { it == '\t' || (it >= ' ' && it != '\u007f') })
+        addUnsafeNonAscii(line.substring(0, i), value)
+    }
+}.build()
+
 // Isolated side: a complete application interceptor. Never chain.proceed().
 internal fun forward(
     channel: Channel, request: Request, followRedirects: Boolean = true
@@ -91,7 +102,7 @@ internal fun exchange(
     // Strict URL/header parsing may reject a response accepted by OkHttp.
     // Consume its entire bounded payload before parsing so the next call stays aligned.
     val effective = request.newBuilder().url(target.decodeToString()).build()
-    val responseHeaders = decode(rawHeaders.decodeToString())
+    val responseHeaders = decodeResponseHeaders(rawHeaders.decodeToString())
     return Response.Builder().request(effective).protocol(Protocol.HTTP_1_1)
         .code(code).message("").headers(responseHeaders)
         .body(body.toResponseBody(responseHeaders["Content-Type"]?.toMediaTypeOrNull())).build()

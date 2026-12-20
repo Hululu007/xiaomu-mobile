@@ -95,6 +95,7 @@ func ReadJarPlayback(raw string) (Playback, error) {
 	for k, v := range headers {
 		commonCost += len(k) + len(v) + 64
 	}
+	var firstErr error
 	// Flat arrays alternate label and URL. Object arrays can additionally
 	// override headers per quality.
 	for i := 0; i < len(items); i++ {
@@ -139,12 +140,21 @@ func ReadJarPlayback(raw string) (Playback, error) {
 		switch {
 		case strings.HasPrefix(target, proxy.SpiderPrefix):
 			if _, err := proxy.SpiderParams(target); err != nil {
-				return Playback{}, err
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
 			}
 		case isPanShareRef(target):
-			return Playback{}, errors.New("JAR 暂不支持调用网盘账号")
+			if firstErr == nil {
+				firstErr = errors.New("JAR 暂不支持调用网盘账号")
+			}
+			continue
 		case !httpx.PublicHTTPS(play.PlayURL + target):
-			return Playback{}, httpx.ErrPublicHTTPS
+			if firstErr == nil {
+				firstErr = httpx.ErrPublicHTTPS
+			}
+			continue
 		}
 		q := strings.ToLower(strings.TrimSpace(item.Label))
 		switch {
@@ -160,6 +170,9 @@ func ReadJarPlayback(raw string) (Playback, error) {
 		play.Streams = append(play.Streams, Stream{Label: item.Label, Quality: q, URL: target, Headers: h, NativePlayable: true, IsOriginal: q == "original"})
 	}
 	if len(play.Streams) == 0 {
+		if firstErr != nil {
+			return Playback{}, firstErr
+		}
 		return Playback{}, invalid
 	}
 	if len(play.Streams) == 1 {

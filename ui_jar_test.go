@@ -1185,4 +1185,29 @@ func TestPlayerStartupFailureClosesOpenedAndKeepsSystemFallbackSession(t *testin
 				primary.closed, p.player, p.opened, p.vp.Error, sp.closed.Load())
 		}
 	}
+
+	// 7. Primary engine fails before Ready while playback is inactive (e.g. background/PiP suspended):
+	// cannot fall back to system player, so engine and opened session must still be released.
+	{
+		primary := &testVideoEngine{}
+		openPlayerVideo = func(*mygo.Window, string, bool, bool) (videoEngine, error) {
+			return primary, nil
+		}
+		var fallbackCalled bool
+		openFallbackVideo = func(*mygo.Window, string, bool) (videoEngine, error) {
+			fallbackCalled = true
+			return nil, errors.New("unexpected fallback")
+		}
+		opened, sp := openTestJarPlayback(t, pb)
+		p := &playerState{releaseAwake: func() {}}
+		s := &shell{win: &mygo.Window{}, player: p, playbackInactive: true}
+		if !s.applyOpenedEpisode(p, opened, 0) {
+			t.Fatal("primary startup should succeed")
+		}
+		primary.notify(videoplayer.State{Error: "demuxer error"})
+		if fallbackCalled || !primary.closed || p.player != nil || p.opened != nil || p.vp.Error == "" || sp.closed.Load() != 1 {
+			t.Fatalf("inactive primary failure leaked resources: fallback=%v closed=%v player=%v opened=%v err=%q sp=%d",
+				fallbackCalled, primary.closed, p.player, p.opened, p.vp.Error, sp.closed.Load())
+		}
+	}
 }
