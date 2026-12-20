@@ -50,6 +50,11 @@ func TestJarRejectsUnsafeMedia(t *testing.T) {
 	if err != nil || !strings.HasPrefix(play.URL, "proxy://do=play") {
 		t.Fatal(play, err)
 	}
+	// Mixed rendition arrays skip unsupported/unsafe entries while keeping playable ones.
+	play, err = ReadJarPlayback(`{"url":["网盘","https://pan.quark.cn/s/abc","内网","http://10.0.0.1/m.mp4","高清","https://example.com/ok.m3u8"]}`)
+	if err != nil || play.URL != "https://example.com/ok.m3u8" || len(play.Streams) != 0 {
+		t.Fatalf("mixed renditions failed: play=%+v err=%v", play, err)
+	}
 }
 
 func TestJarCumulativeMetadataLimit(t *testing.T) {

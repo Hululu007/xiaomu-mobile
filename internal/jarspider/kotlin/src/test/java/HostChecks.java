@@ -144,6 +144,11 @@ public final class HostChecks {
         check(oversized.closed);
         rejects(BadProxy.class, () -> DispatchKt.proxyResponse(
                 new Object[]{200, "bad\r\n", new ByteArrayInputStream(bytes)}));
+        var redir = JsonParser.parseString(DispatchKt.proxyResponse(
+                new Object[]{302, "text/plain", null, Map.of("Location", "https://example.com/media.mp4")})).getAsJsonObject();
+        check(redir.get("status").getAsInt() == 302 && redir.get("body").getAsString().isEmpty());
+        check("https://example.com/media.mp4".equals(redir.getAsJsonObject("headers").get("Location").getAsString()));
+        rejects(BadProxy.class, () -> DispatchKt.proxyResponse(new Object[]{200, "text/plain", null}));
     }
 
     static void network() throws Exception {
@@ -170,8 +175,12 @@ public final class HostChecks {
         var replies = new ByteArrayOutputStream();
         var out = new DataOutputStream(replies);
         out.writeInt(200);
-        WireKt.text(out, "https://example.com/first", WireKt.HEADER_LIMIT);
+        WireKt.text(out, "https://example.com/nonascii", WireKt.HEADER_LIMIT);
         WireKt.text(out, "Content-Disposition:attachment; filename=影片.mp4\n", WireKt.HEADER_LIMIT);
+        WireKt.frame(out, new byte[]{1, 2, 3, 4}, WireKt.BODY_LIMIT);
+        out.writeInt(200);
+        WireKt.text(out, "https://example.com/first", WireKt.HEADER_LIMIT);
+        WireKt.text(out, "X-Bad:\u0007control\n", WireKt.HEADER_LIMIT);
         WireKt.frame(out, new byte[]{1, 2, 3, 4}, WireKt.BODY_LIMIT);
         out.writeInt(206);
         WireKt.text(out, "https://example.com/second", WireKt.HEADER_LIMIT);
@@ -184,8 +193,15 @@ public final class HostChecks {
         var output = new DataOutputStream(OutputStream.nullOutputStream());
         var closed = new AtomicBoolean();
         Closeable channel = () -> closed.set(true);
+        var nonAscii = new okhttp3.Request.Builder().url("https://example.com/nonascii").build();
         var first = new okhttp3.Request.Builder().url("https://example.com/first").build();
         var second = first.newBuilder().url("https://example.com/second").build();
+        try (var response = NetworkKt.exchange(input, output, channel, nonAscii)) {
+            check(response.code() == 200);
+            check("attachment; filename=影片.mp4".equals(response.header("Content-Disposition")));
+            check(Arrays.equals(response.body().bytes(), new byte[]{1, 2, 3, 4}));
+        }
+        check(!closed.get());
         rejects(IllegalArgumentException.class, () -> NetworkKt.exchange(input, output, channel, first));
         check(!closed.get());
         try (var response = NetworkKt.exchange(input, output, channel, second)) {

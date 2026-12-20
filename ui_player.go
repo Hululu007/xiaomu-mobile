@@ -438,7 +438,7 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 				}
 				p.opened.Close()
 				p.opened = nil
-			} else if system {
+			} else {
 				player.Destroy()
 				p.player = nil
 				if p.opened != nil {

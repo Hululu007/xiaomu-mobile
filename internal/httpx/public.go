@@ -84,6 +84,35 @@ func (t publicTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return t.Transport.RoundTrip(r)
 }
 
+func defaultPort(scheme string) string {
+	switch {
+	case strings.EqualFold(scheme, "https"):
+		return "443"
+	case strings.EqualFold(scheme, "http"):
+		return "80"
+	default:
+		return ""
+	}
+}
+
+func effectivePort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	return defaultPort(u.Scheme)
+}
+
+func sameHostPort(a, b *url.URL) bool {
+	if !strings.EqualFold(a.Hostname(), b.Hostname()) {
+		return false
+	}
+	pa, pb := effectivePort(a), effectivePort(b)
+	if pa == pb {
+		return true
+	}
+	return !strings.EqualFold(a.Scheme, b.Scheme) && pa == defaultPort(a.Scheme) && pb == defaultPort(b.Scheme)
+}
+
 // guardRedirect strips credentials when a hop leaves the origin or
 // downgrades HTTPS to HTTP, and refuses to replay a POST body on those hops.
 func guardRedirect(r *http.Request) error {
@@ -91,7 +120,7 @@ func guardRedirect(r *http.Request) error {
 		return nil
 	}
 	from, to := r.Response.Request.URL, r.URL
-	cross := !strings.EqualFold(from.Hostname(), to.Hostname()) || from.Port() != to.Port()
+	cross := !sameHostPort(from, to)
 	schemeChange := !strings.EqualFold(from.Scheme, to.Scheme)
 	downgrade := strings.EqualFold(from.Scheme, "https") && strings.EqualFold(to.Scheme, "http")
 	if !cross && !schemeChange {
@@ -112,7 +141,7 @@ func guardRedirect(r *http.Request) error {
 	}
 	if ref := r.Header.Get("Referer"); ref != "" {
 		u, err := url.Parse(ref)
-		foreign := err != nil || !strings.EqualFold(u.Hostname(), to.Hostname()) || u.Port() != to.Port()
+		foreign := err != nil || !sameHostPort(u, to)
 		refDowngrade := err == nil && strings.EqualFold(u.Scheme, "https") && strings.EqualFold(to.Scheme, "http")
 		if foreign || refDowngrade {
 			r.Header.Del("Referer")

@@ -82,6 +82,8 @@ func TestPublicDowngradeStripsHeaders(t *testing.T) {
 		case "/same":
 			kept = r.Header.Get("Authorization")
 			w.WriteHeader(http.StatusNoContent)
+		case "/same-port":
+			http.Redirect(w, r, "https://example.com:443/same", http.StatusFound)
 		default:
 			http.Redirect(w, r, "/same", http.StatusFound)
 		}
@@ -138,6 +140,21 @@ func TestPublicDowngradeStripsHeaders(t *testing.T) {
 	resp.Body.Close()
 	if kept != "Bearer keep" {
 		t.Fatalf("same-origin auth = %q", kept)
+	}
+
+	kept = ""
+	samePort, err := http.NewRequest(http.MethodGet, "https://example.com/same-port", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	samePort.Header.Set("Authorization", "Bearer keep-port")
+	resp, err = client.Do(samePort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if kept != "Bearer keep-port" {
+		t.Fatalf("same-origin explicit default port auth = %q", kept)
 	}
 
 	body := strings.NewReader("secret")
