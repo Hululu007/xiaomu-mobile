@@ -16,7 +16,6 @@ chmod -R u+w "$work/source"
 (
     cd "$work/source"
     patch -fs cmd/mygo/android.go < "$project_dir/scripts/mygo-android.patch"
-    patch -fs -p1 < "$project_dir/scripts/mygo-android-gles.patch"
     GOTOOLCHAIN="$toolchain" go build -o "$work/mygo" ./cmd/mygo
 )
 
