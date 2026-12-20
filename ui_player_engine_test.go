@@ -7,7 +7,6 @@ import (
 	"image/color"
 	"image/draw"
 	"image/jpeg"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -141,25 +140,6 @@ func (v *testVideoEngine) view() ui.Element {
 	return ui.Box().Label("测试视频")
 }
 
-func TestFullscreenTopInset(t *testing.T) {
-	for _, tc := range []struct {
-		goos      string
-		size      ui.Size
-		top, want float32
-	}{
-		{"ios", ui.Size{Width: 932, Height: 430}, 59, 0},
-		{"ios", ui.Size{Width: 430, Height: 932}, 59, 59},
-		{"ios", ui.Size{Width: 844, Height: 390}, 24, 0},
-		{"android", ui.Size{Width: 844, Height: 390}, 24, 24},
-		{"android", ui.Size{Width: 932, Height: 430}, 59, 59},
-		{"darwin", ui.Size{Width: 932, Height: 430}, 59, 59},
-	} {
-		if got := fullscreenTopInset(tc.goos, tc.size, tc.top); got != tc.want {
-			t.Errorf("%s %+v top %v: got %v, want %v", tc.goos, tc.size, tc.top, got, tc.want)
-		}
-	}
-}
-
 func TestFullscreenStageFollowsWindowRotation(t *testing.T) {
 	p := &playerState{player: &testVideoEngine{}, rate: 1}
 	p.vp = videoplayer.State{Ready: true, Width: 1280, Height: 720}
@@ -190,12 +170,7 @@ func TestFullscreenStageFollowsWindowRotation(t *testing.T) {
 	check(ui.Rect{Y: 59, W: 430, H: 932 - 59})
 
 	tt.Resize(932, 430)
-	// Exercise the full window with the inset reported by MyGo on iOS.
-	if runtime.GOOS == "ios" {
-		tt.SetInsets(59, 59, 20, 59)
-	} else {
-		tt.SetInsets(0, 59, 20, 59)
-	}
+	tt.SetInsets(0, 59, 20, 59)
 	check(ui.Rect{W: 932, H: 430})
 	tt.FingerDown(ui.Point{X: 466, Y: 5})
 	if p.pictureInput.started.IsZero() {
@@ -223,16 +198,12 @@ func TestFullscreenStageFollowsWindowRotation(t *testing.T) {
 	check(ui.Rect{W: 932, H: 430})
 
 	tt.Resize(844, 390)
-	tt.SetInsets(24, 24, 16, 36)
-	top := float32(24)
-	if runtime.GOOS == "ios" {
-		top = 0
-	}
-	check(ui.Rect{Y: top, W: 844, H: 390 - top})
+	tt.SetInsets(0, 24, 16, 36)
+	check(ui.Rect{W: 844, H: 390})
 	checkHeader := func(label string) {
 		t.Helper()
-		if r, ok := tt.Find(label); !ok || r.Y != top+landscapeHeaderTop {
-			t.Errorf("%s bounds %+v, want Y=%v", label, r, top+landscapeHeaderTop)
+		if r, ok := tt.Find(label); !ok || r.Y != landscapeHeaderTop {
+			t.Errorf("%s bounds %+v, want Y=%v", label, r, landscapeHeaderTop)
 		}
 	}
 	checkHeader("退出全屏")

@@ -148,7 +148,7 @@ func (s *shell) page() {
 				return style.Pad(0)
 			}
 			if s.player.fullscreen {
-				return style.Pad(fullscreenTopInset(runtime.GOOS, c.Size().Get(), in.Top), 0, 0, 0)
+				return style.Pad(in.Top, 0, 0, 0)
 			}
 			return style.Pad(in.Top, 0, in.Bottom, 0)
 		}

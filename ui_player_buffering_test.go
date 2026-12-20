@@ -6,7 +6,6 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -29,7 +28,6 @@ func TestPlayerBuffering(t *testing.T) {
 	}{
 		{name: "portrait", width: 320, height: 700, insets: [4]float32{24, 0, 16, 0}},
 		{name: "fullscreen live", width: 844, height: 390, fullscreen: true, live: true, insets: [4]float32{0, 24, 16, 36}},
-		{name: "fullscreen with portrait top inset", width: 932, height: 430, fullscreen: true, insets: [4]float32{59, 59, 20, 59}},
 		{name: "compact fullscreen with episodes", width: 568, height: 320, fullscreen: true, panel: panelEpisodes, insets: [4]float32{0, 30, 16, 20}},
 	} {
 		t.Run(layout.name, func(t *testing.T) {
@@ -57,9 +55,6 @@ func TestPlayerBuffering(t *testing.T) {
 			pictureWidth := float32(layout.width)
 			pictureTop, pictureHeight := top, pictureWidth*9/16
 			if layout.fullscreen {
-				if runtime.GOOS == "ios" && layout.width > layout.height {
-					pictureTop = 0
-				}
 				pictureHeight = float32(layout.height) - pictureTop
 			}
 			if layout.panel != panelNone {
