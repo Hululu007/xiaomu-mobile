@@ -140,6 +140,9 @@ func (s *shell) playbackForeground() {
 	resigned := s.pip.resigned
 	s.pip.resigned = false
 	s.setPlaybackInactive(false)
+	if p := s.player; p != nil && p.backgroundPaused && !p.opening && p.playbackNeedsRecovery() {
+		s.recoverInterruptedPlayback(p)
+	}
 	if p := s.player; p != nil && resigned && !p.backgroundPaused {
 		p.updateScreenAwake(p.playRequested(), mygo.Power.KeepAwake)
 		s.loadPlaybackLevels(p)

@@ -7,7 +7,6 @@ import (
 	"image/color"
 	"image/draw"
 	"image/jpeg"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +16,8 @@ import (
 	"github.com/egoist/mygo/plugins/videoplayer"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+
+	"github.com/arixbit/xiaomu-mobile/internal/playback"
 )
 
 func TestMPVOpenOptions(t *testing.T) {
@@ -134,30 +135,13 @@ type testVideoEngine struct {
 	seek   time.Duration
 	seeks  int
 	closed bool
+	plays  int
+	pauses int
 }
 
 func (v *testVideoEngine) view() ui.Element {
 	v.views++
 	return ui.Box().Label("测试视频")
-}
-
-func TestFullscreenTopInset(t *testing.T) {
-	for _, tc := range []struct {
-		goos      string
-		size      ui.Size
-		top, want float32
-	}{
-		{"ios", ui.Size{Width: 932, Height: 430}, 59, 0},
-		{"ios", ui.Size{Width: 430, Height: 932}, 59, 59},
-		{"ios", ui.Size{Width: 844, Height: 390}, 24, 0},
-		{"android", ui.Size{Width: 844, Height: 390}, 24, 24},
-		{"android", ui.Size{Width: 932, Height: 430}, 59, 59},
-		{"darwin", ui.Size{Width: 932, Height: 430}, 59, 59},
-	} {
-		if got := fullscreenTopInset(tc.goos, tc.size, tc.top); got != tc.want {
-			t.Errorf("%s %+v top %v: got %v, want %v", tc.goos, tc.size, tc.top, got, tc.want)
-		}
-	}
 }
 
 func TestFullscreenStageFollowsWindowRotation(t *testing.T) {
@@ -190,12 +174,7 @@ func TestFullscreenStageFollowsWindowRotation(t *testing.T) {
 	check(ui.Rect{Y: 59, W: 430, H: 932 - 59})
 
 	tt.Resize(932, 430)
-	// Exercise the full window with the inset reported by MyGo on iOS.
-	if runtime.GOOS == "ios" {
-		tt.SetInsets(59, 59, 20, 59)
-	} else {
-		tt.SetInsets(0, 59, 20, 59)
-	}
+	tt.SetInsets(0, 59, 20, 59)
 	check(ui.Rect{W: 932, H: 430})
 	tt.FingerDown(ui.Point{X: 466, Y: 5})
 	if p.pictureInput.started.IsZero() {
@@ -223,16 +202,12 @@ func TestFullscreenStageFollowsWindowRotation(t *testing.T) {
 	check(ui.Rect{W: 932, H: 430})
 
 	tt.Resize(844, 390)
-	tt.SetInsets(24, 24, 16, 36)
-	top := float32(24)
-	if runtime.GOOS == "ios" {
-		top = 0
-	}
-	check(ui.Rect{Y: top, W: 844, H: 390 - top})
+	tt.SetInsets(0, 24, 16, 36)
+	check(ui.Rect{W: 844, H: 390})
 	checkHeader := func(label string) {
 		t.Helper()
-		if r, ok := tt.Find(label); !ok || r.Y != top+landscapeHeaderTop {
-			t.Errorf("%s bounds %+v, want Y=%v", label, r, top+landscapeHeaderTop)
+		if r, ok := tt.Find(label); !ok || r.Y != landscapeHeaderTop {
+			t.Errorf("%s bounds %+v, want Y=%v", label, r, landscapeHeaderTop)
 		}
 	}
 	checkHeader("退出全屏")
@@ -284,6 +259,10 @@ func TestPlayerProgressAndControlsKeepVideoMounted(t *testing.T) {
 
 func (v *testVideoEngine) OnState(fn func(videoplayer.State)) { v.notify = fn }
 func (v *testVideoEngine) Seek(pos time.Duration)             { v.seek, v.seeks = pos, v.seeks+1 }
+func (v *testVideoEngine) SetRate(float64)                    {}
+func (v *testVideoEngine) SetVolume(float64)                  {}
+func (v *testVideoEngine) Play()                              { v.plays++ }
+func (v *testVideoEngine) Pause()                             { v.pauses++ }
 func (v *testVideoEngine) Destroy()                           { v.closed = true }
 
 func TestPlayerSliderCommitsOnRelease(t *testing.T) {
@@ -344,6 +323,168 @@ func TestPlayerSliderCommitsOnRelease(t *testing.T) {
 	tt.Key(0, ui.KeyHome)
 	if engine.seeks != 3 || engine.seek != 0 {
 		t.Fatalf("Home: seeks=%d last=%v, want third seek at zero", engine.seeks, engine.seek)
+	}
+}
+
+func TestInterruptedPlaybackRebuildsEngineAndKeepsOpened(t *testing.T) {
+	prevOpen := openPlayerVideo
+	t.Cleanup(func() { openPlayerVideo = prevOpen })
+
+	pb := playback.New(nil, "")
+	t.Cleanup(func() { _ = pb.Close() })
+	opened, spider := openTestJarPlayback(t, pb)
+	first := &testVideoEngine{}
+	next := &testVideoEngine{}
+	var openedURL string
+	openPlayerVideo = func(_ *mygo.Window, url string, _ bool, _ bool) (videoEngine, error) {
+		openedURL = url
+		return next, nil
+	}
+	p := &playerState{
+		opened: opened, openedReady: true, recoveryRequested: true, player: first, backgroundPaused: true,
+		vp:       videoplayer.State{Ready: true, Playing: true, Position: 19 * time.Second},
+		startPos: 19, releaseAwake: func() {},
+	}
+	s := &shell{win: &mygo.Window{}, player: p, playbackInactive: true}
+	s.attachEngine(p, first, false)
+	first.notify(videoplayer.State{Error: "native engine lost"})
+	if p.player != nil || p.opened != opened || p.vp.Error == "" {
+		t.Fatalf("background error must preserve the current session: player=%v opened=%v state=%+v", p.player, p.opened == opened, p.vp)
+	}
+
+	s.playbackForeground()
+	if p.player != next || p.opened != opened || openedURL != opened.URL || p.startPos != 19 {
+		t.Fatalf("foreground recovery did not reuse the session: player=%v opened=%v url=%q pos=%v", p.player == next, p.opened == opened, openedURL, p.startPos)
+	}
+	if !first.closed || spider.closed.Load() != 0 {
+		t.Fatalf("old engine/session ownership was not handled: engine=%v sessionClosed=%d", first.closed, spider.closed.Load())
+	}
+
+	p.releaseAwake = func() {}
+	p.vp = videoplayer.State{Ready: true, Position: 0, Duration: time.Minute}
+	s.resumeInterruptedPlayback(p)
+	if p.backgroundPaused || next.plays != 1 || next.seek != 19*time.Second {
+		t.Fatalf("recovered playback should remain paused until user play, then play once: paused=%v plays=%d seek=%v", p.backgroundPaused, next.plays, next.seek)
+	}
+}
+
+func TestInterruptedRecoveryFailureDoesNotReopenEpisode(t *testing.T) {
+	prevOpen := openPlayerVideo
+	t.Cleanup(func() { openPlayerVideo = prevOpen })
+	openPlayerVideo = func(*mygo.Window, string, bool, bool) (videoEngine, error) {
+		return nil, errors.New("播放器启动失败")
+	}
+	pb := playback.New(nil, "")
+	t.Cleanup(func() { _ = pb.Close() })
+	opened, spider := openTestJarPlayback(t, pb)
+	p := &playerState{
+		opened: opened, openedReady: true, recoveryRequested: true,
+		backgroundPaused: true, vp: videoplayer.State{Error: "native error"},
+	}
+	s := &shell{win: &mygo.Window{}, player: p, playback: pb}
+	s.recoverInterruptedPlayback(p)
+	if p.opening || p.episodeCtx != nil || p.openErr == "" || p.opened != nil || spider.closed.Load() != 1 {
+		t.Fatalf("failed engine rebuild must stop without re-resolving: opening=%v ctx=%v err=%q opened=%v closed=%d", p.opening, p.episodeCtx != nil, p.openErr, p.opened != nil, spider.closed.Load())
+	}
+}
+
+func TestCancelledOpenCannotOwnPlaybackResult(t *testing.T) {
+	p := &playerState{}
+	oldCtx := p.beginPlayerRequest()
+	oldGeneration := p.openGeneration
+	newCtx := p.beginPlayerRequest()
+	newGeneration := p.openGeneration
+	if oldCtx.Err() == nil || p.ownsPlayerRequest(oldCtx, oldGeneration) || !p.ownsPlayerRequest(newCtx, newGeneration) {
+		t.Fatal("a cancelled open request still owns the player result")
+	}
+}
+
+func TestForegroundErrorDoesNotBecomeBackgroundRecovery(t *testing.T) {
+	pb := playback.New(nil, "")
+	t.Cleanup(func() { _ = pb.Close() })
+	opened, _ := openTestJarPlayback(t, pb)
+	engine := &testVideoEngine{}
+	p := &playerState{
+		opened: opened, openedReady: true, player: engine,
+		vp: videoplayer.State{Ready: true, Playing: true, Position: 19 * time.Second},
+	}
+	s := &shell{win: &mygo.Window{}, player: p}
+	s.attachEngine(p, engine, false)
+	engine.notify(videoplayer.State{Ready: true, Error: "foreground error"})
+	s.setPlaybackInactive(true)
+	s.playbackForeground()
+	if p.player != engine || p.opened != opened || p.recoveryRequested {
+		t.Fatal("a foreground error must not trigger background recovery")
+	}
+}
+
+func TestSystemPlaybackDelayedErrorCallbackIsIgnored(t *testing.T) {
+	pb := playback.New(nil, "")
+	t.Cleanup(func() { _ = pb.Close() })
+	opened, _ := openTestJarPlayback(t, pb)
+	system := &testSystemEngine{testVideoEngine: &testVideoEngine{}}
+	p := &playerState{opened: opened, openedReady: true, backgroundPaused: true,
+		vp: videoplayer.State{Ready: true, Playing: true, Position: 19 * time.Second}}
+	s := &shell{win: &mygo.Window{}, player: p, playbackInactive: true}
+	s.attachEngine(p, system, false)
+	system.notify(videoplayer.State{Error: "background native error"})
+	if p.player != nil || p.opened != opened || p.vp.Error == "" {
+		t.Fatal("background system error should release only the engine and keep the session")
+	}
+	// The native player can deliver this callback after Destroy. It must be
+	// harmless and must not replace the current error or resurrect the engine.
+	system.notify(videoplayer.State{Ready: true, Playing: true, Position: 42 * time.Second})
+	if p.player != nil || p.opened != opened || p.vp.Error == "" {
+		t.Fatal("a delayed system callback changed the interrupted player")
+	}
+}
+
+func TestInvalidSessionReopensCurrentLiveEpisode(t *testing.T) {
+	prevOpen := openPlayerVideo
+	t.Cleanup(func() { openPlayerVideo = prevOpen })
+	openPlayerVideo = func(*mygo.Window, string, bool, bool) (videoEngine, error) {
+		return &testVideoEngine{}, nil
+	}
+	pb := playback.New(nil, "")
+	t.Cleanup(func() { _ = pb.Close() })
+	p := &playerState{
+		live: true, liveURL: "https://example.com/video.mp4", backgroundPaused: true,
+		openedReady: true, startPos: 12,
+	}
+	s := &shell{win: &mygo.Window{}, player: p, playback: pb}
+	s.recoverInterruptedPlayback(p)
+	if !p.opening || p.episodeCtx == nil || p.openErr != "" {
+		t.Fatalf("invalid session did not start reopening the current episode: opening=%v ctx=%v err=%q", p.opening, p.episodeCtx != nil, p.openErr)
+	}
+	p.cancel()
+}
+
+func TestFailedBackgroundOpenDoesNotAutoRecover(t *testing.T) {
+	p := &playerState{
+		backgroundPaused: true, openErr: "授权失败", opening: false,
+		openedReady: false, vp: videoplayer.State{Error: "授权失败"},
+	}
+	s := &shell{player: p, playbackInactive: true}
+	s.playbackForeground()
+	if p.openErr != "授权失败" || p.opening || p.playbackNeedsRecovery() {
+		t.Fatalf("failed background open must wait for explicit retry: %+v", p)
+	}
+}
+
+func TestPlaybackForegroundKeepsValidPausedSession(t *testing.T) {
+	pb := playback.New(nil, "")
+	t.Cleanup(func() { _ = pb.Close() })
+	opened, _ := openTestJarPlayback(t, pb)
+	engine := &testVideoEngine{}
+	p := &playerState{
+		opened: opened, openedReady: true, recoveryRequested: false, player: engine, backgroundPaused: true,
+		vp: videoplayer.State{Ready: true, Position: 19 * time.Second},
+	}
+	s := &shell{player: p, playbackInactive: true}
+	s.playbackForeground()
+	s.playbackForeground()
+	if p.player != engine || p.opened != opened || p.openErr != "" {
+		t.Fatal("a valid paused session should survive foreground activation")
 	}
 }
 
