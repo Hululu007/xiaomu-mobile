@@ -109,6 +109,13 @@ type playerState struct {
 	volume             float64
 	backgroundPaused   bool
 
+	// openGeneration and engineGeneration prevent cancelled requests and old
+	// native callbacks from taking ownership of the current playback.
+	openGeneration    uint64
+	engineGeneration  uint64
+	openedReady       bool
+	recoveryRequested bool
+
 	// Danmaku.
 	dmPrefs      danmakuPrefs
 	dmRaw        []danmaku.Comment
@@ -211,7 +218,12 @@ func (p *playerState) currentEpisode() (catalog.Episode, bool) {
 	return line.Episodes[p.epIdx], true
 }
 
+func (p *playerState) ownsPlayerRequest(ctx context.Context, generation uint64) bool {
+	return p.episodeCtx == ctx && p.openGeneration == generation
+}
+
 func (p *playerState) beginPlayerRequest() context.Context {
+	p.openGeneration++
 	if p.cancel != nil {
 		p.cancel()
 	}
@@ -220,6 +232,8 @@ func (p *playerState) beginPlayerRequest() context.Context {
 	p.cancel = cancel
 	p.opening = true
 	p.openErr = ""
+	p.openedReady = false
+	p.recoveryRequested = false
 	p.needsQuarkLogin = false
 	return ctx
 }
@@ -265,6 +279,7 @@ func (s *shell) episodeRequest(p *playerState, ep catalog.Episode) (playback.Epi
 
 func (s *shell) openEpisode(p *playerState, keepStartPosition bool) {
 	ctx := p.beginPlayerRequest()
+	generation := p.openGeneration
 	p.seeked = false
 	p.resumeTarget = 0
 	p.vp = videoplayer.State{}
@@ -295,7 +310,7 @@ func (s *shell) openEpisode(p *playerState, keepStartPosition bool) {
 			}
 		}
 		s.update(func() {
-			if s.player != p || p.episodeCtx != ctx {
+			if s.player != p || !p.ownsPlayerRequest(ctx, generation) {
 				if opened != nil {
 					opened.Close()
 				}
@@ -350,6 +365,8 @@ func (s *shell) applyOpenedEpisode(p *playerState, opened *playback.Opened, star
 	p.startPos = startPosition
 	s.startEngine(p, opened)
 	if p.player == nil || p.openErr != "" {
+		p.openedReady = false
+		p.recoveryRequested = false
 		if p.opened == opened {
 			p.opened = nil
 		}
@@ -358,6 +375,7 @@ func (s *shell) applyOpenedEpisode(p *playerState, opened *playback.Opened, star
 		}
 		return false
 	}
+	p.openedReady = true
 	return true
 }
 
@@ -404,6 +422,8 @@ func isSystemVideo(player videoEngine) bool {
 }
 
 func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) {
+	p.engineGeneration++
+	engineGeneration := p.engineGeneration
 	p.player = player
 	if autoplay {
 		p.bufferAfter = time.Now().Add(playerStartBufferDelay)
@@ -416,7 +436,7 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 	win := s.win
 	player.OnState(func(st videoplayer.State) {
 		// OnState is on the UI thread. Position-only updates stay local to the slider and overlay.
-		if s.player != p || p.player != player || p.closing {
+		if s.player != p || p.player != player || p.engineGeneration != engineGeneration || p.closing {
 			return
 		}
 		// A loadfile command can succeed before the demuxer opens the stream.
@@ -425,7 +445,15 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 		if st.Error != "" && s.pip.active && s.pip.separateLayer {
 			s.setPlaybackInactive(true)
 		}
-		if st.Error != "" && !p.vp.Ready {
+		backgroundEngineError := st.Error != "" && s.playbackInactive && p.backgroundPaused && p.openedReady
+		if backgroundEngineError {
+			// A native player can fail after the app has been hidden, even when
+			// it was already Ready. Keep the proxy session for URL reuse.
+			p.recoveryRequested = true
+			p.engineGeneration++
+			player.Destroy()
+			p.player = nil
+		} else if st.Error != "" && !p.vp.Ready {
 			if !system && p.opened != nil && !s.playbackInactive {
 				play := p.playRequested() && !s.playbackInactive && !p.backgroundPaused
 				player.Destroy()
@@ -437,12 +465,16 @@ func (s *shell) attachEngine(p *playerState, player videoEngine, autoplay bool) 
 				}
 				p.opened.Close()
 				p.opened = nil
+				p.openedReady = false
+				p.recoveryRequested = false
 			} else {
 				player.Destroy()
 				p.player = nil
 				if p.opened != nil {
 					p.opened.Close()
 					p.opened = nil
+					p.openedReady = false
+					p.recoveryRequested = false
 				}
 			}
 		}
@@ -528,7 +560,7 @@ func (s *shell) switchPlayerEpisode(idx int) {
 		return
 	}
 	if video, ok := p.player.(*mpvVideo); ok && s.pip.active && s.pip.separateLayer {
-		video.OnState(nil)
+		p.engineGeneration++
 		_ = video.Stop()
 		s.finishEpisode(p, nil, true)
 	} else {
@@ -623,6 +655,15 @@ func (s *shell) teardownEngineWithThumbnail(p *playerState, thumbnail []byte) {
 	s.finishEpisode(p, thumbnail, false)
 }
 
+func (p *playerState) closeOpened() {
+	if p.opened != nil {
+		p.opened.Close()
+		p.opened = nil
+	}
+	p.openedReady = false
+	p.recoveryRequested = false
+}
+
 func (s *shell) finishEpisode(p *playerState, thumbnail []byte, keepEngine bool) {
 	p.pictureTap = pictureTap{}
 	p.pictureInput = pictureGesture{}
@@ -636,13 +677,11 @@ func (s *shell) finishEpisode(p *playerState, thumbnail []byte, keepEngine bool)
 		p.recorder = nil
 	}
 	if p.player != nil && !keepEngine {
+		p.engineGeneration++
 		p.player.Destroy()
 		p.player = nil
 	}
-	if p.opened != nil {
-		p.opened.Close()
-		p.opened = nil
-	}
+	p.closeOpened()
 }
 
 func (p *playerState) updateScreenAwake(awake bool, keepAwake func(string, bool) func()) {
@@ -1037,11 +1076,55 @@ func (s *shell) togglePlay(p *playerState) {
 	s.refresh()
 }
 
+func (p *playerState) playbackNeedsRecovery() bool {
+	return p.recoveryRequested && p.openedReady && (p.player == nil || p.opened == nil || p.vp.Error != "")
+}
+
+// recoverInterruptedPlayback rebuilds only the native engine when the proxy
+// session is still owned by this episode. Re-resolve the episode if that
+// session is gone or the engine cannot consume its URL.
+func (s *shell) recoverInterruptedPlayback(p *playerState) {
+	p.recoveryRequested = false
+	p.openErr = ""
+	p.vp = videoplayer.State{}
+	p.seeked = false
+	p.resumeTarget = 0
+	if p.player != nil {
+		p.engineGeneration++
+		p.player.Destroy()
+		p.player = nil
+	}
+	if p.opened != nil {
+		s.startEngine(p, p.opened)
+		if p.player != nil && p.openErr == "" {
+			return
+		}
+		// The session was valid, but this device/window could not rebuild
+		// the native player. Keep the error visible and wait for an explicit
+		// retry instead of resolving a one-shot source again.
+		p.closeOpened()
+		return
+	}
+	s.openEpisode(p, true)
+}
+
 func (s *shell) resumeInterruptedPlayback(p *playerState) {
 	s.setPlaybackInactive(false)
-	// Reopen the stream and audio session after an interruption.
-	s.teardownEngine(p)
 	p.backgroundPaused = false
+	if p.player != nil && p.opened != nil && p.vp.Error == "" {
+		p.bufferAfter = time.Now().Add(playerStartBufferDelay)
+		if p.vp.Ready && p.startPos > 0 &&
+			(p.vp.Position.Seconds()-p.startPos > 1 || p.startPos-p.vp.Position.Seconds() > 1) {
+			p.player.Seek(time.Duration(p.startPos * float64(time.Second)))
+			p.seeked = true
+		}
+		p.player.SetVolume(p.playerVolume())
+		p.player.Play()
+		p.updateScreenAwake(true, mygo.Power.KeepAwake)
+		s.syncPiP(p)
+		return
+	}
+	// There is no usable engine/session left, so resolve the same episode.
 	s.openEpisode(p, true)
 }
 

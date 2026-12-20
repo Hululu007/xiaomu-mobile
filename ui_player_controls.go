@@ -108,6 +108,9 @@ func (s *shell) setPlaybackInactive(inactive bool) {
 			}
 		}
 		p.backgroundPaused = true
+		if p.openedReady && (p.player == nil || p.opened == nil) {
+			p.recoveryRequested = true
+		}
 		p.levelsReady = false
 		p.pictureTap = pictureTap{}
 		p.pictureInput = pictureGesture{}
