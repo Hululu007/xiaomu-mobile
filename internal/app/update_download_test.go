@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -831,4 +832,113 @@ func mustURL(t *testing.T, raw string) *url.URL {
 
 func allowLocal(host string) bool {
 	return host == "127.0.0.1"
+}
+
+func TestCNBDirectAPK(t *testing.T) {
+	const apk = "https://cnb.cool/arixbit/xiaomu-releases/-/releases/download/mobile-v1.2.3/xiaomu-1.2.3.apk"
+	if !DirectAPK(apk) {
+		t.Fatal("complete CNB APK entry refused")
+	}
+	for _, change := range [][2]string{
+		{"https:", "http:"}, {"cnb.cool", "asset.cnb.cool"}, {"cnb.cool", "cnb.cool:443"},
+		{"arixbit", "other"}, {"xiaomu-releases", "other"}, {"mobile-", "desktop-"},
+		{"mobile-v1.2.3", "mobile-v1.2"}, {"xiaomu-1.2.3", "xiaomu-1.2.4"},
+		{"xiaomu-1.2.3", "../xiaomu-1.2.3"}, {".apk", ".apk?sig=private"},
+	} {
+		if DirectAPK(strings.Replace(apk, change[0], change[1], 1)) {
+			t.Errorf("accepted replacement %v", change)
+		}
+	}
+}
+
+func TestCNBDownload(t *testing.T) {
+	const apk = "PK\x03\x04payload"
+	const name = "xiaomu-1.2.3.apk"
+	const base = cnbDownload + "1.2.3/"
+	const github = "https://github.com/arixbit/xiaomu-mobile/releases/download/v1.2.3/"
+	sums := fmt.Sprintf("%x  %s\n", sha256.Sum256([]byte(apk)), name)
+	for _, scenario := range []string{"cdn", "bad redirect", "bad checksum", "manifest offline", "resume", "cancel", "signed error"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			dest := filepath.Join(t.TempDir(), "update.apk")
+			var fallback bool
+			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				response := func(code int, body string) *http.Response {
+					return &http.Response{StatusCode: code, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body)), Request: r}
+				}
+				switch r.URL.String() {
+				case base + "SHA256SUMS", base + name:
+					if scenario == "manifest offline" {
+						return response(503, ""), nil
+					}
+					redirect := response(302, "")
+					host := "asset.cnb.cool"
+					if scenario == "bad redirect" {
+						host = "asset.cnb.cool.example.com"
+					}
+					redirect.Header.Set("Location", "https://"+host+"/"+filepath.Base(r.URL.Path)+"?sig=private")
+					return redirect, nil
+				case "https://asset.cnb.cool/SHA256SUMS?sig=private":
+					return response(200, sums), nil
+				case "https://asset.cnb.cool/" + name + "?sig=private":
+					switch scenario {
+					case "bad checksum":
+						return response(200, apk+"corrupt"), nil
+					case "resume", "signed error":
+						res := response(200, apk[:4])
+						res.Body = io.NopCloser(io.MultiReader(strings.NewReader(apk[:4]), iotest.ErrReader(errors.New("sig=private"))))
+						return res, nil
+					case "cancel":
+						cancel()
+						return nil, ctx.Err()
+					}
+					return response(200, apk), nil
+				case github + "SHA256SUMS":
+					fallback = true
+					if scenario == "signed error" {
+						return nil, errors.New("sig=private")
+					}
+					return response(200, sums), nil
+				case github + name:
+					if scenario == "resume" {
+						if r.Header.Get("Range") != "bytes=4-" {
+							t.Error("missing Range")
+						}
+						res := response(206, apk[4:])
+						res.Header.Set("Content-Range", fmt.Sprintf("bytes 4-%d/%d", len(apk)-1, len(apk)))
+						return res, nil
+					}
+					return response(200, apk), nil
+				default:
+					t.Fatal("unexpected request")
+					return nil, nil
+				}
+			})}
+			err := downloadUpdate(ctx, base+name, dest, nil, client, nil, maxUpdateBytes)
+			if fallback != (scenario == "resume" || scenario == "manifest offline" || scenario == "signed error") {
+				t.Fatalf("fallback=%v, err=%v", fallback, err)
+			}
+			body, readErr := os.ReadFile(dest)
+			switch scenario {
+			case "cdn", "resume", "manifest offline":
+				if err != nil || string(body) != apk {
+					t.Fatalf("body=%q, err=%v", body, err)
+				}
+			default:
+				if err == nil || !os.IsNotExist(readErr) || strings.Contains(err.Error(), "private") {
+					t.Fatal("expected safe failure")
+				}
+				if scenario == "bad checksum" && !errors.Is(err, ErrUpdateChecksum) {
+					t.Fatal(err)
+				}
+				if scenario == "signed error" {
+					id, e := os.ReadFile(dest + ".part.id")
+					if e != nil || !strings.HasPrefix(string(id), base+name) || strings.Contains(string(id), "private") {
+						t.Fatal("missing or unsafe partial id")
+					}
+				}
+			}
+		})
+	}
 }

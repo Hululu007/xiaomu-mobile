@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // bumpVersion returns v with its last numeric segment incremented,
@@ -213,5 +214,133 @@ func TestCompareVersions(t *testing.T) {
 		if got := compareVersions(tc.a, tc.b); got != tc.want {
 			t.Errorf("compareVersions(%q, %q) = %d, want %d", tc.a, tc.b, got, tc.want)
 		}
+	}
+}
+
+func mirrorFixture(v string) ghRelease {
+	release := ghRelease{TagName: "mobile-v" + v}
+	for _, name := range []string{"xiaomu-" + v + ".apk", "xiaomu-" + v + ".ipa", "SHA256SUMS"} {
+		release.Assets = append(release.Assets, releaseAsset{Name: name, BrowserDownloadURL: cnbDownload + v + "/" + name})
+	}
+	return release
+}
+
+func TestMirrorWithGitHubOffline(t *testing.T) {
+	offline := releaseServer(t, http.StatusServiceUnavailable, nil, nil)
+	current := mirrorFixture(Version)
+	next := mirrorFixture(bumpVersion(Version))
+	for _, tc := range []struct {
+		name    string
+		release ghRelease
+		want    string
+	}{
+		{"current", current, Version},
+		{"newer", next, bumpVersion(Version)},
+		{"old", mirrorFixture("0.0.1"), ""},
+		{"desktop", ghRelease{TagName: "desktop-v9.9.9", Assets: next.Assets}, ""},
+		{"incomplete", ghRelease{TagName: current.TagName, Assets: current.Assets[:2]}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var headers http.Header
+			server := releaseServer(t, http.StatusOK, []ghRelease{tc.release}, &headers)
+			info, err := checkUpdate(context.Background(), server.URL, offline.URL, "android")
+			if headers.Get("Accept") != "application/json" || (err != nil) != (tc.want == "") || info.LatestVersion != tc.want || info.HasUpdate != (tc.want == bumpVersion(Version)) {
+				t.Fatalf("info=%+v, err=%v", info, err)
+			}
+		})
+	}
+}
+
+func TestMirrorSelection(t *testing.T) {
+	v := bumpVersion(Version)
+	mirror := mirrorFixture(v)
+	cnb := releaseServer(t, http.StatusOK, []ghRelease{mirror}, nil)
+	gh := func(version string) *httptest.Server {
+		return releaseServer(t, http.StatusOK, []ghRelease{{
+			TagName: "v" + version, Body: "official", HTMLURL: "https://example.com/release",
+			Assets: []releaseAsset{{"app.apk", "https://example.com/app.apk"}, {"app.ipa", "https://example.com/app.ipa"}},
+		}}, nil)
+	}
+	same := gh(v)
+	multiple := releaseServer(t, http.StatusOK, []ghRelease{mirrorFixture(bumpVersion(v)), mirror}, nil)
+	offline := releaseServer(t, http.StatusServiceUnavailable, nil, nil)
+	if info, err := checkUpdate(context.Background(), multiple.URL, offline.URL, "android"); err != nil || info.LatestVersion != bumpVersion(v) {
+		t.Fatalf("highest offline mirror: %+v, err=%v", info, err)
+	}
+	page := "https://cnb.cool/arixbit/xiaomu-releases/-/releases/tag/mobile-v" + v
+	for _, platform := range []string{"android", "ios"} {
+		info, err := checkUpdate(context.Background(), multiple.URL, same.URL, platform)
+		want := page
+		if platform == "android" {
+			want = cnbDownload + v + "/xiaomu-" + v + ".apk"
+		}
+		if err != nil || info.Notes != "official" || !info.HasUpdate || !info.HasPackage || info.ReleaseURL != page || info.DownloadURL != want {
+			t.Fatalf("%s mirror: %+v, err=%v", platform, info, err)
+		}
+	}
+	newer := gh(bumpVersion(v))
+	for _, server := range []*httptest.Server{cnb, releaseServer(t, 200, []ghRelease{}, nil), releaseServer(t, 503, nil, nil)} {
+		info, err := checkUpdate(context.Background(), server.URL, newer.URL, "android")
+		if err != nil || info.LatestVersion != bumpVersion(v) || info.DownloadURL != "https://example.com/app.apk" {
+			t.Fatalf("GitHub fallback: %+v, err=%v", info, err)
+		}
+	}
+}
+
+func TestMirrorRejectsInvalidReleases(t *testing.T) {
+	for name, change := range map[string]func(*ghRelease){
+		"draft":         func(r *ghRelease) { r.Draft = true },
+		"prerelease":    func(r *ghRelease) { r.Prerelease = true },
+		"short":         func(r *ghRelease) { r.TagName = "mobile-v99.1" },
+		"desktop":       func(r *ghRelease) { r.TagName = "desktop-v99.1.2" },
+		"no apk":        func(r *ghRelease) { r.Assets = r.Assets[1:] },
+		"no ipa":        func(r *ghRelease) { r.Assets[1] = r.Assets[0] },
+		"no sums":       func(r *ghRelease) { r.Assets = r.Assets[:2] },
+		"other version": func(r *ghRelease) { r.Assets[0] = mirrorFixture("99.1.1").Assets[0] },
+		"wrong host":    func(r *ghRelease) { r.Assets[2].BrowserDownloadURL = "https://example.com/SHA256SUMS" },
+		"signed":        func(r *ghRelease) { r.Assets[1].BrowserDownloadURL += "?sig=private" },
+	} {
+		r := mirrorFixture("99.1.2")
+		change(&r)
+		if info := mirrorUpdate([]ghRelease{r}, "ios"); info.LatestVersion != "" {
+			t.Errorf("accepted %s", name)
+		}
+	}
+}
+
+func TestMirrorShortWaitAndCancellation(t *testing.T) {
+	cnb := releaseServer(t, 200, []ghRelease{mirrorFixture(Version)}, nil)
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer slow.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	info, err := checkUpdate(ctx, cnb.URL, slow.URL, "ios")
+	if err != nil || info.LatestVersion != Version || info.HasUpdate {
+		t.Fatalf("slow GitHub: %+v, err=%v", info, err)
+	}
+	stop := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { cancel() }))
+	defer stop.Close()
+	if _, err := checkUpdate(ctx, cnb.URL, stop.URL, "ios"); err != context.Canceled {
+		t.Fatalf("cancellation: %v", err)
+	}
+}
+
+func TestMirrorCannotOverrideEmptyGitHubReleaseList(t *testing.T) {
+	v := bumpVersion(Version)
+	cnb := releaseServer(t, http.StatusOK, []ghRelease{mirrorFixture(v)}, nil)
+	for name, releases := range map[string][]ghRelease{
+		"empty":       {},
+		"draft only":  {{TagName: "v" + v, Draft: true}},
+		"invalid tag": {{TagName: "v" + v + "-dev"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			github := releaseServer(t, http.StatusOK, releases, nil)
+			info, err := checkUpdate(context.Background(), cnb.URL, github.URL, "android")
+			if err != nil || info != (UpdateInfo{}) {
+				t.Fatalf("no published GitHub release: info=%+v err=%v", info, err)
+			}
+		})
 	}
 }

@@ -1,14 +1,11 @@
-// Update check （检查更新）: ask GitHub for the latest release of
-// this repo and compare it with the running version. Distribution
-// is APK-direct / unsigned-IPA (no stores). Android downloads the
-// APK and hands it to the system installer; other platforms open
-// the release link.
+// GitHub publishes mobile releases. CNB mirrors complete, tested builds.
 package app
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"runtime"
 	"strconv"
@@ -18,10 +15,13 @@ import (
 
 // Version is the app version. mygo.json's version field is the
 // build manifest's copy; keep the two in step when releasing.
-const Version = "0.1.10"
+const Version = "0.1.11"
 
 // The releases list includes published prereleases used to distribute betas.
 const updateLatestURL = "https://api.github.com/repos/arixbit/xiaomu-mobile/releases?per_page=20"
+
+const cnbReleases = "https://cnb.cool/arixbit/xiaomu-releases/-/releases"
+const cnbDownload = cnbReleases + "/download/mobile-v"
 
 // UpdateInfo is the result of a CheckUpdate call.
 type UpdateInfo struct {
@@ -34,43 +34,125 @@ type UpdateInfo struct {
 }
 
 type ghRelease struct {
-	TagName string `json:"tag_name"`
-	Draft   bool   `json:"draft"`
-	Body    string `json:"body"`
-	HTMLURL string `json:"html_url"`
-	Assets  []struct {
-		Name               string `json:"name"`
-		BrowserDownloadURL string `json:"browser_download_url"`
-	} `json:"assets"`
+	TagName    string         `json:"tag_name"`
+	Draft      bool           `json:"draft"`
+	Prerelease bool           `json:"prerelease"`
+	Body       string         `json:"body"`
+	HTMLURL    string         `json:"html_url"`
+	Assets     []releaseAsset `json:"assets"`
 }
 
-// CheckUpdate compares published GitHub releases with Version.
-// Network and API failures return an error for the UI to report.
+type releaseAsset struct {
+	Name               string `json:"name"`
+	BrowserDownloadURL string `json:"browser_download_url"`
+}
+
+// CheckUpdate prefers the matching CNB mirror, without letting an old
+// mirror hide a new GitHub release or a platform-specific prerelease.
 func (s *Service) CheckUpdate(ctx context.Context) (UpdateInfo, error) {
-	url := s.updateURL
-	if url == "" {
-		url = updateLatestURL
+	if s.updateURL != "" {
+		return checkUpdate(ctx, "", s.updateURL, runtime.GOOS)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	return checkUpdate(ctx, cnbReleases+"?page_size=20", updateLatestURL, runtime.GOOS)
+}
+
+func checkUpdate(ctx context.Context, mirrorURL, githubURL, platform string) (UpdateInfo, error) {
+	var mirrors []ghRelease
+	if mirrorURL != "" {
+		mirrors, _ = fetchReleases(ctx, mirrorURL, "application/json", 4*time.Second)
+	}
+	if ctx.Err() != nil {
+		return UpdateInfo{}, ctx.Err()
+	}
+	// A complete mirror at least as new as this install can answer
+	// on its own. Give GitHub a short chance to report a newer build.
+	mirror := mirrorUpdate(mirrors, platform)
+	timeout := 11 * time.Second
+	if mirror.HasPackage {
+		timeout = 2 * time.Second
+	}
+	releases, err := fetchReleases(ctx, githubURL, "application/vnd.github+json", timeout)
+	if ctx.Err() != nil {
+		return UpdateInfo{}, ctx.Err()
+	}
 	if err != nil {
+		if mirror.HasPackage {
+			return mirror, nil
+		}
 		return UpdateInfo{}, err
 	}
-	req.Header.Set("Accept", "application/vnd.github+json")
+	// A successful empty or draft-only list is authoritative too.
+	official := availableUpdate(releases, platform)
+	if official.HasPackage {
+		for _, rel := range mirrors {
+			if rel.TagName != "mobile-v"+official.LatestVersion {
+				continue
+			}
+			if match := mirrorUpdate([]ghRelease{rel}, platform); match.HasPackage {
+				match.Notes = official.Notes
+				return match, nil
+			}
+		}
+	}
+	return official, nil
+}
+
+func fetchReleases(ctx context.Context, endpoint, accept string, timeout time.Duration) ([]ghRelease, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", accept)
 	req.Header.Set("User-Agent", "xiaomu-mobile/"+Version)
-	client := &http.Client{Timeout: 15 * time.Second}
+	client := &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
 	resp, err := client.Do(req)
 	if err != nil {
-		return UpdateInfo{}, err
+		return nil, fmt.Errorf("update check: request failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return UpdateInfo{}, fmt.Errorf("update check: HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("update check: HTTP %d", resp.StatusCode)
 	}
 	var releases []ghRelease
-	if err := json.NewDecoder(resp.Body).Decode(&releases); err != nil {
-		return UpdateInfo{}, err
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&releases); err != nil {
+		return nil, err
 	}
-	return availableUpdate(releases, runtime.GOOS), nil
+	return releases, nil
+}
+
+func mobileVersion(version string) bool {
+	return strings.Count(version, ".") == 2 && numericReleaseVersion(version)
+}
+
+// A mirror is usable only as a set. Never use a CDN link from metadata.
+func mirrorUpdate(releases []ghRelease, platform string) UpdateInfo {
+	var best UpdateInfo
+	for _, rel := range releases {
+		v, ok := strings.CutPrefix(rel.TagName, "mobile-v")
+		if !ok || rel.Draft || rel.Prerelease || !mobileVersion(v) ||
+			compareVersions(v, Version) < 0 ||
+			compareVersions(v, best.LatestVersion) <= 0 {
+			continue
+		}
+		base := cnbDownload + v + "/"
+		apk, ipa := "xiaomu-"+v+".apk", "xiaomu-"+v+".ipa"
+		assets := make(map[string]string)
+		for _, asset := range rel.Assets {
+			assets[asset.Name] = asset.BrowserDownloadURL
+		}
+		if assets[apk] != base+apk || assets[ipa] != base+ipa || assets["SHA256SUMS"] != base+"SHA256SUMS" {
+			continue
+		}
+		page := cnbReleases + "/tag/" + rel.TagName
+		best = UpdateInfo{HasUpdate: compareVersions(v, Version) > 0, HasPackage: true, LatestVersion: v,
+			Notes: rel.Body, ReleaseURL: page, DownloadURL: base + apk}
+		if platform == "ios" {
+			best.DownloadURL = page
+		}
+	}
+	return best
 }
 
 // A newer release for just one platform must not hide an available

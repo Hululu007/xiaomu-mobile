@@ -1,7 +1,12 @@
 package main
 
 import (
+	"context"
+	"fmt"
 	"math"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -242,4 +247,363 @@ func TestHomeMediaCardsDistinguishMatchingTitlesFromDifferentAccounts(t *testing
 	if first := s.home.cw[0]; first.Kind != store.HistoryKindMedia || first.MediaUser != "b" || first.SiteKey != "server" {
 		t.Fatalf("home card lost its media identity: %+v", first)
 	}
+}
+
+func TestMediaLibraryAutoLoadsNextPageWithoutButton(t *testing.T) {
+	requested := make(chan string, 4)
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requested <- r.URL.Query().Get("StartIndex")
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"Items":[{"Id":"m25","Name":"第二页影片","Type":"Movie"}],"TotalRecordCount":25}`))
+	}))
+	t.Cleanup(func() {
+		close(release)
+		srv.Close()
+	})
+
+	s := fakeShell()
+	s.tab = tabPrivate
+	m := &s.private
+	m.servers = []store.MediaServer{{ID: 1, Product: "emby", ServerName: "家庭库", Username: "demo"}}
+	m.accountID = 1
+	m.session = mediaserver.Session{
+		Product:     mediaserver.ProductEmby,
+		BaseURL:     srv.URL,
+		UserID:      "u1",
+		AccessToken: "tok",
+		ServerID:    "srv1",
+		ServerName:  "家庭库",
+	}
+	items := make([]mediaserver.Item, 24)
+	for i := range items {
+		items[i] = mediaserver.Item{ID: fmt.Sprintf("m%d", i+1), Name: fmt.Sprintf("电影 %d", i+1), Type: "Movie", Playable: true}
+	}
+	m.browse = []*mediaPage{{
+		item:  mediaserver.Item{ID: "movies", Name: "电影"},
+		items: items,
+		next:  24,
+	}}
+	t.Cleanup(m.stop)
+
+	tt := ui.NewTester(s.view, 1200, 800)
+	tt.Frame()
+	if tt.HasExactText("加载更多") {
+		t.Fatal("media browse should not show a standing 加载更多 button")
+	}
+	select {
+	case start := <-requested:
+		if start != "24" {
+			t.Fatalf("expected auto-load at StartIndex=24, got %q", start)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("short wide media grid did not auto-load the next page")
+	}
+	if !tt.HasText("正在加载更多…") {
+		t.Fatal("auto-loading media page should show a subtle loading indicator")
+	}
+}
+
+func mediaTestItemsJSON(kind, prefix string, n, total int) string {
+	var b strings.Builder
+	b.WriteString(`{"Items":[`)
+	for i := range n {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		fmt.Fprintf(&b, `{"Id":"%s%d","Name":"%s %d","Type":"%s"}`, prefix, i+1, prefix, i+1, kind)
+	}
+	fmt.Fprintf(&b, `],"TotalRecordCount":%d}`, total)
+	return b.String()
+}
+
+func newMediaBrowseTestShell(t *testing.T, baseURL string) (*shell, *mediaState) {
+	t.Helper()
+	s := fakeShell()
+	s.tab = tabPrivate
+	m := &s.private
+	m.servers = []store.MediaServer{{ID: 1, Product: "emby", ServerName: "家庭库", Username: "demo"}}
+	m.accountID = 1
+	m.session = mediaserver.Session{
+		Product:     mediaserver.ProductEmby,
+		BaseURL:     baseURL,
+		UserID:      "u1",
+		AccessToken: "tok",
+		ServerID:    "srv1",
+		ServerName:  "家庭库",
+	}
+	t.Cleanup(m.stop)
+	return s, m
+}
+
+func expectMediaRequest(t *testing.T, requested <-chan string, want string) {
+	t.Helper()
+	select {
+	case got := <-requested:
+		if got != want {
+			t.Fatalf("StartIndex = %q, want %q", got, want)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for StartIndex=%q", want)
+	}
+}
+
+func assertNoMediaRequest(t *testing.T, requested <-chan string) {
+	t.Helper()
+	select {
+	case got := <-requested:
+		t.Fatalf("unexpected automatic request with StartIndex=%q", got)
+	case <-time.After(60 * time.Millisecond):
+	}
+}
+
+// startBlockingMediaServer records StartIndex for UI-triggered loads and holds
+// responses until context cancellation so tests can assert outgoing requests
+// without racing against background updates.
+func startBlockingMediaServer(t *testing.T) (*httptest.Server, <-chan string) {
+	t.Helper()
+	requested := make(chan string, 16)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requested <- r.URL.Query().Get("StartIndex")
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+	return srv, requested
+}
+
+func TestMediaLibraryStopsAutoLoadOnFilteredPagesAndAllowsManualContinue(t *testing.T) {
+	// Exercise real mediaserver.Children decoding when the server omits TotalRecordCount,
+	// ignores StartIndex, and returns a full page of filtered-out items.
+	filteredBody := mediaTestItemsJSON("Audio", "audio", 48, 0)
+	dataSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(filteredBody))
+	}))
+	t.Cleanup(dataSrv.Close)
+
+	dataSession := mediaserver.Session{
+		Product:     mediaserver.ProductEmby,
+		BaseURL:     dataSrv.URL,
+		UserID:      "u1",
+		AccessToken: "tok",
+		ServerID:    "srv1",
+		ServerName:  "家庭库",
+	}
+	page0, err := mediaserver.Children(context.Background(), dataSession, "mixed", mediaserver.SortName, 0, 48)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page0.Items) != 0 || page0.Next != 48 {
+		t.Fatalf("unexpected filtered page0: items=%d next=%d", len(page0.Items), page0.Next)
+	}
+
+	uiSrv, requested := startBlockingMediaServer(t)
+	s, m := newMediaBrowseTestShell(t, uiSrv.URL)
+	p := &mediaPage{item: mediaserver.Item{ID: "mixed", Name: "杂项"}}
+	p.applyPage(0, page0)
+	if !p.pauseAuto || p.next != 48 {
+		t.Fatalf("expected pauseAuto=true next=48, got pauseAuto=%t next=%d", p.pauseAuto, p.next)
+	}
+	m.browse = []*mediaPage{p}
+
+	tt := ui.NewTester(s.view, 390, 844)
+	for range 3 {
+		s.refresh()
+		tt.Frame()
+	}
+	assertNoMediaRequest(t, requested)
+	if !tt.HasText("这一页没有可显示的内容") || !tt.HasExactText("继续加载") || tt.HasText("这里还没有内容") {
+		t.Fatal("filtered first page should pause auto-load and offer manual continuation")
+	}
+
+	// User manually continues past the filtered page -> requests StartIndex=48.
+	if err := tt.Click("继续加载"); err != nil {
+		t.Fatal(err)
+	}
+	expectMediaRequest(t, requested, "48")
+	if !tt.HasText("正在加载…") {
+		t.Fatal("manual continue on empty page should show loading indicator")
+	}
+	m.stop()
+
+	// A second filtered page keeps auto-load paused at next=96.
+	page1, err := mediaserver.Children(context.Background(), dataSession, "mixed", mediaserver.SortName, 48, 48)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.applyPage(48, page1)
+	if !p.pauseAuto || p.next != 96 {
+		t.Fatalf("second filtered page should stay paused at next=96, got pauseAuto=%t next=%d", p.pauseAuto, p.next)
+	}
+	for range 3 {
+		s.refresh()
+		tt.Frame()
+	}
+	assertNoMediaRequest(t, requested)
+	if !tt.HasExactText("继续加载") {
+		t.Fatal("second filtered page should keep manual continuation visible")
+	}
+
+	// Once a manual continue lands on playable content, normal auto-pagination resumes.
+	p.applyPage(96, mediaserver.Page{
+		Items: []mediaserver.Item{{ID: "m97", Name: "第三页影片", Type: "Movie", Playable: true}},
+		Next:  97,
+	})
+	if p.pauseAuto || p.next != 97 {
+		t.Fatalf("playable page should resume auto-pagination, got pauseAuto=%t next=%d", p.pauseAuto, p.next)
+	}
+	s.refresh()
+	tt.Frame()
+	if !tt.HasText("第三页影片") || tt.HasExactText("继续加载") {
+		t.Fatal("playable page should show items and clear manual continuation prompt")
+	}
+	expectMediaRequest(t, requested, "97")
+}
+
+func TestMediaLibraryStopsAutoLoadOnFilteredFollowupPage(t *testing.T) {
+	uiSrv, requested := startBlockingMediaServer(t)
+	s, m := newMediaBrowseTestShell(t, uiSrv.URL)
+	items := make([]mediaserver.Item, 24)
+	for i := range items {
+		items[i] = mediaserver.Item{ID: fmt.Sprintf("m%d", i+1), Name: fmt.Sprintf("电影 %d", i+1), Type: "Movie", Playable: true}
+	}
+	p := &mediaPage{
+		item:  mediaserver.Item{ID: "movies", Name: "电影"},
+		items: items,
+		next:  24,
+	}
+	p.applyPage(24, mediaserver.Page{Items: nil, Next: 72})
+	if !p.pauseAuto || p.next != 72 || len(p.items) != 24 {
+		t.Fatalf("filtered follow-up page state = (pause=%t next=%d items=%d)", p.pauseAuto, p.next, len(p.items))
+	}
+	m.browse = []*mediaPage{p}
+
+	tt := ui.NewTester(s.view, 1200, 800)
+	for range 3 {
+		s.refresh()
+		tt.Frame()
+	}
+	assertNoMediaRequest(t, requested)
+	if !tt.HasText("电影 1") || !tt.HasText("这一页没有新的可显示内容") || !tt.HasExactText("继续加载") {
+		t.Fatal("filtered follow-up page should keep existing items, stop auto-load, and show manual continue")
+	}
+
+	if err := tt.Click("继续加载"); err != nil {
+		t.Fatal(err)
+	}
+	expectMediaRequest(t, requested, "72")
+	if !tt.HasText("正在加载更多…") {
+		t.Fatal("manual continue with existing items should show loading footer")
+	}
+}
+
+func TestMediaLibraryDeduplicatesAndStopsAutoLoadOnRepeatedPages(t *testing.T) {
+	uiSrv, requested := startBlockingMediaServer(t)
+	s, m := newMediaBrowseTestShell(t, uiSrv.URL)
+	items := make([]mediaserver.Item, 24)
+	for i := range items {
+		items[i] = mediaserver.Item{ID: fmt.Sprintf("m%d", i+1), Name: fmt.Sprintf("电影 %d", i+1), Type: "Movie", Playable: true}
+	}
+	p := &mediaPage{
+		item:  mediaserver.Item{ID: "movies", Name: "电影"},
+		items: items,
+		next:  24,
+	}
+
+	// Server ignores StartIndex and repeats m1..m24 twice (48 items, no TotalRecordCount).
+	repeated := make([]mediaserver.Item, 0, 48)
+	repeated = append(repeated, items...)
+	repeated = append(repeated, items...)
+	p.applyPage(24, mediaserver.Page{Items: repeated, Next: 72})
+	if !p.pauseAuto || p.next != 72 || len(p.items) != 24 {
+		t.Fatalf("repeated page should deduplicate and pause: pause=%t next=%d len=%d", p.pauseAuto, p.next, len(p.items))
+	}
+	m.browse = []*mediaPage{p}
+
+	tt := ui.NewTester(s.view, 1200, 800)
+	for range 3 {
+		s.refresh()
+		tt.Frame()
+	}
+	assertNoMediaRequest(t, requested)
+	if !tt.HasText("这一页没有新的可显示内容") || !tt.HasExactText("继续加载") {
+		t.Fatal("duplicate-only page should pause auto-load and offer manual continuation")
+	}
+
+	// Partial duplicates plus a new item deduplicates within and across pages and resumes auto-load.
+	p.applyPage(72, mediaserver.Page{
+		Items: []mediaserver.Item{
+			{ID: "m24", Name: "电影 24", Type: "Movie", Playable: true},
+			{ID: "m25", Name: "新片 25", Type: "Movie", Playable: true},
+			{ID: "m25", Name: "新片 25", Type: "Movie", Playable: true},
+		},
+		Next: 120,
+	})
+	if p.pauseAuto || len(p.items) != 25 || p.items[24].ID != "m25" || p.next != 120 {
+		t.Fatalf("partial duplicate page did not append only unique new items: pause=%t len=%d next=%d", p.pauseAuto, len(p.items), p.next)
+	}
+	s.refresh()
+	tt.Frame()
+	expectMediaRequest(t, requested, "120")
+}
+
+func TestMediaLibrarySeasonStopsAutoLoadOnNonPlayablePages(t *testing.T) {
+	uiSrv, requested := startBlockingMediaServer(t)
+	s, m := newMediaBrowseTestShell(t, uiSrv.URL)
+	p := &mediaPage{item: mediaserver.Item{ID: "season1", Name: "第一季", Type: "Season"}}
+	p.applyPage(0, mediaserver.Page{
+		Items: []mediaserver.Item{{ID: "dir1", Name: "花絮目录", Type: "Folder", Folder: true}},
+		Next:  48,
+	})
+	if !p.pauseAuto || p.hasVisibleItems() {
+		t.Fatalf("season page with only non-playable entries should pause: pause=%t visible=%t", p.pauseAuto, p.hasVisibleItems())
+	}
+	m.browse = []*mediaPage{p}
+
+	tt := ui.NewTester(s.view, 390, 844)
+	for range 3 {
+		s.refresh()
+		tt.Frame()
+	}
+	assertNoMediaRequest(t, requested)
+	if !tt.HasText("这一页没有可显示的内容") || !tt.HasExactText("继续加载") {
+		t.Fatal("season page with only non-playable entries should pause auto-load and offer manual continue")
+	}
+}
+
+func TestMediaLibraryRetryPreservesNextIndexOnFailure(t *testing.T) {
+	uiSrv, requested := startBlockingMediaServer(t)
+	s, m := newMediaBrowseTestShell(t, uiSrv.URL)
+	items := make([]mediaserver.Item, 24)
+	for i := range items {
+		items[i] = mediaserver.Item{ID: fmt.Sprintf("m%d", i+1), Name: fmt.Sprintf("电影 %d", i+1), Type: "Movie", Playable: true}
+	}
+	p := &mediaPage{
+		item:      mediaserver.Item{ID: "movies", Name: "电影"},
+		items:     items,
+		next:      72,
+		pauseAuto: true,
+	}
+	m.err = "upstream down"
+	m.browse = []*mediaPage{p}
+
+	tt := ui.NewTester(s.view, 1200, 800)
+	for range 2 {
+		s.refresh()
+		tt.Frame()
+	}
+	assertNoMediaRequest(t, requested)
+	if !tt.HasExactText("重试") || tt.HasExactText("继续加载") {
+		t.Fatal("failed manual continue should show 重试 instead of 继续加载")
+	}
+
+	if err := tt.Click("重试"); err != nil {
+		t.Fatal(err)
+	}
+	expectMediaRequest(t, requested, "72")
 }
