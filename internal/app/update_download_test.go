@@ -37,8 +37,8 @@ func TestDirectAPK(t *testing.T) {
 		}
 	}
 	asset := "https://release-assets.githubusercontent.com/github-production-release-asset/xiaomu-0.0.5.apk"
-	if !DirectAPK(asset) {
-		t.Fatalf("DirectAPK(%q) = false", asset)
+	if DirectAPK(asset) {
+		t.Fatalf("unexpected CDN entry %q", asset)
 	}
 }
 
@@ -252,7 +252,7 @@ func TestDownloadUpdateDoesNotCapTransfer(t *testing.T) {
 	base := srv.Client()
 	inner := base.Transport
 	base.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if _, ok := req.Context().Deadline(); ok {
+		if _, ok := req.Context().Deadline(); ok && req.URL.Path != "/SHA256SUMS" {
 			t.Errorf("transfer request has a deadline: %s", req.URL.EscapedPath())
 		}
 		return inner.RoundTrip(req)
@@ -390,7 +390,7 @@ func TestDownloadUpdateResumesSameRelease(t *testing.T) {
 	if strings.Contains(string(id), "token") || strings.Contains(string(id), "/blob/") || strings.Contains(string(id), "sig=") {
 		t.Fatalf("stored resume identity %q", id)
 	}
-	wantID := canonicalUpdateURL(mustURL(t, first))
+	wantID := fmt.Sprintf("%s %x", mustURL(t, first).Path, sha256.Sum256([]byte(apk)))
 	if string(id) != wantID {
 		t.Fatalf("identity = %q, want %q", id, wantID)
 	}
@@ -671,7 +671,7 @@ func TestDownloadUpdateCompletePartialDoesNotFetchAgain(t *testing.T) {
 	if err := os.WriteFile(dest+".part", []byte(apk), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(dest+".part.id", []byte(canonicalUpdateURL(mustURL(t, raw))), 0o600); err != nil {
+	if err := os.WriteFile(dest+".part.id", []byte(fmt.Sprintf("%s %x", mustURL(t, raw).Path, sha256.Sum256([]byte(apk)))), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := downloadUpdate(context.Background(), raw, dest, nil, srv.Client(), allowLocal, maxUpdateBytes); err != nil {
@@ -716,7 +716,7 @@ func TestDownloadUpdateBadPartialRestarts(t *testing.T) {
 	if err := os.WriteFile(dest+".part", []byte(bad), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(dest+".part.id", []byte(canonicalUpdateURL(mustURL(t, raw))), 0o600); err != nil {
+	if err := os.WriteFile(dest+".part.id", []byte(fmt.Sprintf("%s %x", mustURL(t, raw).Path, sha256.Sum256([]byte(apk)))), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := downloadUpdate(context.Background(), raw, dest, nil, srv.Client(), allowLocal, maxUpdateBytes); err != nil {
@@ -744,7 +744,7 @@ func TestDownloadUpdateManifestFailureKeepsPartial(t *testing.T) {
 	if err := os.WriteFile(dest+".part", prefix, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	id := canonicalUpdateURL(mustURL(t, raw))
+	id := "previous partial"
 	if err := os.WriteFile(dest+".part.id", []byte(id), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -834,44 +834,102 @@ func allowLocal(host string) bool {
 	return host == "127.0.0.1"
 }
 
-func TestCNBDirectAPK(t *testing.T) {
-	const apk = "https://cnb.cool/arixbit/xiaomu-releases/-/releases/download/mobile-v1.2.3/xiaomu-1.2.3.apk"
-	if !DirectAPK(apk) {
-		t.Fatal("complete CNB APK entry refused")
+// Exercise transfer behavior over loopback TLS with a local redirect boundary.
+func downloadUpdate(ctx context.Context, rawURL, dest string, progress func(int64, int64), client *http.Client, allow func(string) bool, maxBytes int64) error {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return err
 	}
-	for _, change := range [][2]string{
-		{"https:", "http:"}, {"cnb.cool", "asset.cnb.cool"}, {"cnb.cool", "cnb.cool:443"},
-		{"arixbit", "other"}, {"xiaomu-releases", "other"}, {"mobile-", "desktop-"},
-		{"mobile-v1.2.3", "mobile-v1.2"}, {"xiaomu-1.2.3", "xiaomu-1.2.4"},
-		{"xiaomu-1.2.3", "../xiaomu-1.2.3"}, {".apk", ".apk?sig=private"},
-	} {
-		if DirectAPK(strings.Replace(apk, change[0], change[1], 1)) {
-			t.Errorf("accepted replacement %v", change)
+	c := &http.Client{Transport: client.Transport, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) > 1 || req.URL.Scheme != "https" || !allow(req.URL.Hostname()) {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	}}
+	return downloadFrom(ctx, rawURL, dest, progress, c, maxBytes, u.Path)
+}
+
+func TestDirectInstallers(t *testing.T) {
+	for _, origin := range []string{primaryOrigin, backupOrigin} {
+		base := origin + "/mobile/v1.2.3/xiaomu-1.2.3"
+		if !DirectAPK(base+".apk") || !DirectIPA(base+".ipa") || DirectIPA(base+".apk") || DirectAPK(base+".ipa") {
+			t.Fatal("wrong installer type")
+		}
+		for _, change := range [][2]string{
+			{"https:", "http:"}, {"https://", "https://user@"}, {".me/", ".me:443/"}, {".me/", ".me.example.com/"},
+			{"/mobile/", "/desktop/"}, {"1.2.3", "01.2.3"}, {"1.2.3", "1.2"}, {"xiaomu-", "../xiaomu-"}, {"xiaomu-1.2.3", "xiaomu-1.2.4"},
+		} {
+			bad := strings.ReplaceAll(base, change[0], change[1])
+			if DirectAPK(bad+".apk") || DirectIPA(bad+".ipa") {
+				t.Errorf("accepted %v", change)
+			}
+		}
+		for _, suffix := range []string{"?", "#frag", "?sig=private", "/extra"} {
+			if DirectAPK(base+".apk"+suffix) || DirectIPA(base+".ipa"+suffix) {
+				t.Errorf("accepted %s", suffix)
+			}
+		}
+	}
+	for _, prefix := range []string{cnbDownload, githubDownload, "https://github.com/other/repo/releases/download/v"} {
+		if DirectIPA(prefix+"1.2.3/xiaomu-1.2.3.ipa") || (prefix != githubDownload && DirectAPK(prefix+"1.2.3/xiaomu-1.2.3.apk")) {
+			t.Fatal("unexpected upstream entry")
 		}
 	}
 }
 
-func TestCNBDownload(t *testing.T) {
+func TestDownloadRelease(t *testing.T) {
 	const apk = "PK\x03\x04payload"
 	const name = "xiaomu-1.2.3.apk"
-	const base = cnbDownload + "1.2.3/"
+	const base = primaryOrigin + "/mobile/v1.2.3/"
+	const backup = backupOrigin + "/mobile/v1.2.3/"
+	const cnb = cnbDownload + "1.2.3/"
 	const github = "https://github.com/arixbit/xiaomu-mobile/releases/download/v1.2.3/"
 	sums := fmt.Sprintf("%x  %s\n", sha256.Sum256([]byte(apk)), name)
-	for _, scenario := range []string{"cdn", "bad redirect", "bad checksum", "manifest offline", "resume", "cancel", "signed error"} {
+	for _, scenario := range []string{"bad sums", "github cdn", "backup", "changed digest", "wrong version", "wrong file", "301", "cdn", "bad redirect", "bad checksum", "manifest offline", "resume", "cancel", "signed error"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			dest := filepath.Join(t.TempDir(), "update.apk")
-			var fallback bool
+			var fallback, triedBackup bool
 			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				response := func(code int, body string) *http.Response {
 					return &http.Response{StatusCode: code, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body)), Request: r}
 				}
 				switch r.URL.String() {
 				case base + "SHA256SUMS", base + name:
-					if scenario == "manifest offline" {
+					file := filepath.Base(r.URL.Path)
+					switch scenario {
+					case "backup", "manifest offline":
 						return response(503, ""), nil
 					}
+					redirect := response(302, "")
+					target := cnb + file
+					switch scenario {
+					case "github cdn":
+						target = github + file
+					case "wrong version":
+						target = cnbDownload + "1.2.4/" + file
+					case "wrong file":
+						target = cnb + name
+					case "301":
+						redirect.StatusCode = 301
+					}
+					redirect.Header.Set("Location", target)
+					return redirect, nil
+				case backup + "SHA256SUMS", backup + name:
+					triedBackup = true
+					switch scenario {
+					case "backup", "changed digest":
+						if r.Header.Get("Range") != "" {
+							t.Fatal("resumed across digests")
+						}
+						redirect := response(302, "")
+						redirect.Header.Set("Location", github+filepath.Base(r.URL.Path))
+						return redirect, nil
+					default:
+						return response(503, ""), nil
+					}
+				case cnb + "SHA256SUMS", cnb + name:
 					redirect := response(302, "")
 					host := "asset.cnb.cool"
 					if scenario == "bad redirect" {
@@ -880,12 +938,18 @@ func TestCNBDownload(t *testing.T) {
 					redirect.Header.Set("Location", "https://"+host+"/"+filepath.Base(r.URL.Path)+"?sig=private")
 					return redirect, nil
 				case "https://asset.cnb.cool/SHA256SUMS?sig=private":
+					if scenario == "bad sums" {
+						return response(200, "invalid"), nil
+					}
+					if scenario == "changed digest" {
+						return response(200, fmt.Sprintf("%064x  %s\n", 0, name)), nil
+					}
 					return response(200, sums), nil
 				case "https://asset.cnb.cool/" + name + "?sig=private":
 					switch scenario {
 					case "bad checksum":
 						return response(200, apk+"corrupt"), nil
-					case "resume", "signed error":
+					case "resume", "signed error", "changed digest":
 						res := response(200, apk[:4])
 						res.Body = io.NopCloser(io.MultiReader(strings.NewReader(apk[:4]), iotest.ErrReader(errors.New("sig=private"))))
 						return res, nil
@@ -894,34 +958,50 @@ func TestCNBDownload(t *testing.T) {
 						return nil, ctx.Err()
 					}
 					return response(200, apk), nil
-				case github + "SHA256SUMS":
-					fallback = true
+				case github + "SHA256SUMS", github + name:
+					if scenario == "github cdn" {
+						res := response(302, "")
+						res.Header.Set("Location", "https://release-assets.githubusercontent.com/blob?file="+filepath.Base(r.URL.Path))
+						return res, nil
+					}
+					if r.URL.String() == github+name {
+						break
+					}
+					fallback = r.Response == nil
 					if scenario == "signed error" {
 						return nil, errors.New("sig=private")
 					}
 					return response(200, sums), nil
-				case github + name:
-					if scenario == "resume" {
-						if r.Header.Get("Range") != "bytes=4-" {
-							t.Error("missing Range")
-						}
-						res := response(206, apk[4:])
-						res.Header.Set("Content-Range", fmt.Sprintf("bytes 4-%d/%d", len(apk)-1, len(apk)))
-						return res, nil
-					}
+				case "https://release-assets.githubusercontent.com/blob?file=SHA256SUMS":
+					return response(200, sums), nil
+				case "https://release-assets.githubusercontent.com/blob?file=" + name:
 					return response(200, apk), nil
 				default:
 					t.Fatal("unexpected request")
-					return nil, nil
 				}
+				if scenario == "resume" {
+					if r.Header.Get("Range") != "bytes=4-" {
+						t.Error("missing Range")
+					}
+					res := response(206, apk[4:])
+					res.Header.Set("Content-Range", fmt.Sprintf("bytes 4-%d/%d", len(apk)-1, len(apk)))
+					return res, nil
+				}
+				return response(200, apk), nil
 			})}
-			err := downloadUpdate(ctx, base+name, dest, nil, client, nil, maxUpdateBytes)
-			if fallback != (scenario == "resume" || scenario == "manifest offline" || scenario == "signed error") {
+			err := downloadRelease(ctx, base+name, dest, nil, client.Transport)
+			if triedBackup != (fallback || scenario == "backup" || scenario == "changed digest") {
+				t.Fatal("wrong backup selection")
+			}
+			if scenario == "cancel" && err != context.Canceled {
+				t.Fatal(err)
+			}
+			if fallback != (scenario == "301" || scenario == "resume" || scenario == "manifest offline" || scenario == "signed error") {
 				t.Fatalf("fallback=%v, err=%v", fallback, err)
 			}
 			body, readErr := os.ReadFile(dest)
 			switch scenario {
-			case "cdn", "resume", "manifest offline":
+			case "github cdn", "301", "backup", "changed digest", "cdn", "resume", "manifest offline":
 				if err != nil || string(body) != apk {
 					t.Fatalf("body=%q, err=%v", body, err)
 				}
@@ -929,7 +1009,7 @@ func TestCNBDownload(t *testing.T) {
 				if err == nil || !os.IsNotExist(readErr) || strings.Contains(err.Error(), "private") {
 					t.Fatal("expected safe failure")
 				}
-				if scenario == "bad checksum" && !errors.Is(err, ErrUpdateChecksum) {
+				if (scenario == "bad sums" || scenario == "bad checksum") && !errors.Is(err, ErrUpdateChecksum) {
 					t.Fatal(err)
 				}
 				if scenario == "signed error" {
@@ -940,5 +1020,109 @@ func TestCNBDownload(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Keep the real request and redirect policy, routing only the wire to loopback.
+func TestManifestToDownloadTLS(t *testing.T) {
+	v := bumpVersion(Version)
+	name := "xiaomu-" + v + ".apk"
+	const apk = "PK\x03\x04payload"
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch "https://" + r.Host + r.URL.RequestURI() {
+		case primaryOrigin + manifestPath, updateLatestURL:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case backupOrigin + manifestPath:
+			io.WriteString(w, manifestFixture(v))
+		case backupOrigin + mobilePath + v + "/SHA256SUMS", backupOrigin + mobilePath + v + "/" + name:
+			http.Redirect(w, r, cnbDownload+v+"/"+filepath.Base(r.URL.Path), http.StatusFound)
+		case cnbDownload + v + "/SHA256SUMS", cnbDownload + v + "/" + name:
+			http.Redirect(w, r, "https://asset.cnb.cool/"+filepath.Base(r.URL.Path)+"?sig=private", http.StatusFound)
+		case "https://asset.cnb.cool/SHA256SUMS?sig=private":
+			fmt.Fprintf(w, "%x  %s\n", sha256.Sum256([]byte(apk)), name)
+		case "https://asset.cnb.cool/" + name + "?sig=private":
+			io.WriteString(w, apk)
+		default:
+			t.Error("unexpected request")
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	loopback := mustURL(t, srv.URL)
+	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		local := r.Clone(r.Context())
+		local.Host = r.URL.Host
+		local.URL.Host = loopback.Host
+		return srv.Client().Transport.RoundTrip(local)
+	})
+	info, err := checkUpdate(t.Context(), "android", transport)
+	if err != nil || !info.HasUpdate {
+		t.Fatalf("update: %+v %v", info, err)
+	}
+	dest := filepath.Join(t.TempDir(), "update.apk")
+	if err := downloadRelease(t.Context(), info.DownloadURL, dest, nil, transport); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(dest); err != nil || string(data) != apk {
+		t.Fatal("wrong installer", err)
+	}
+}
+
+func TestRoutesCannotSupplyReleaseBytes(t *testing.T) {
+	const name = "xiaomu-1.2.3.apk"
+	const dir = "1.2.3/"
+	const apk = "PK\x03\x04payload"
+	sums := fmt.Sprintf("%x  %s\n", sha256.Sum256([]byte(apk)), name)
+	for _, origin := range []string{primaryOrigin, backupOrigin} {
+		for _, scenario := range []string{"matching pair", "direct apk", "partial", "complete partial"} {
+			t.Run(origin+"/"+scenario, func(t *testing.T) {
+				dest := filepath.Join(t.TempDir(), "update.apk")
+				if scenario == "complete partial" {
+					if err := os.WriteFile(dest+".part", []byte(apk), 0600); err != nil {
+						t.Fatal(err)
+					}
+					id := fmt.Sprintf("%s %x", primaryOrigin+mobilePath+dir+name, sha256.Sum256([]byte(apk)))
+					if err := os.WriteFile(dest+".part.id", []byte(id), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var github bool
+				transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					res := &http.Response{Request: r, StatusCode: 200, Header: make(http.Header)}
+					body := sums
+					switch r.URL.String() {
+					case origin + mobilePath + dir + "SHA256SUMS":
+						if scenario != "matching pair" {
+							res.StatusCode = 302
+							res.Header.Set("Location", cnbDownload+dir+"SHA256SUMS")
+						}
+					case cnbDownload + dir + "SHA256SUMS":
+					case origin + mobilePath + dir + name:
+						body = apk
+						if scenario == "partial" {
+							res.StatusCode = 206
+							res.Header.Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", len(apk)-1, len(apk)))
+						}
+						if scenario == "complete partial" {
+							res.StatusCode = 416
+						}
+					case githubDownload + dir + "SHA256SUMS":
+						github = true
+						res.StatusCode = 503
+					default:
+						if r.URL.String() != backupOrigin+mobilePath+dir+"SHA256SUMS" {
+							t.Fatal("unexpected request")
+						}
+						res.StatusCode = 503
+					}
+					res.Body = io.NopCloser(strings.NewReader(body))
+					return res, nil
+				})
+				err := downloadRelease(t.Context(), origin+mobilePath+dir+name, dest, nil, transport)
+				if _, statErr := os.Stat(dest); !os.IsNotExist(statErr) || !errors.Is(err, errUpdateUnavailable) || !github {
+					t.Fatalf("accepted route bytes or missed fallback: %v", err)
+				}
+			})
+		}
 	}
 }

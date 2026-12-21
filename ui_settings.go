@@ -1607,19 +1607,31 @@ func (s *shell) updateSheet() {
 		if s.settings.notice != "" {
 			ui.Text(s.settings.notice).Style(style.FontSize(13), style.TextColor(colAccentLt), style.LineHeight(1.5))
 		}
-		hint := "下载后按系统提示安装。"
-		if !info.HasPackage {
-			hint = "这个版本暂未提供适用于本机的安装包。"
-		} else if inApp {
-			hint = "下载完成后会打开系统安装，确认后覆盖当前版本。第一次需要允许小幕安装应用。"
-		} else if runtime.GOOS == "ios" {
-			hint = "请在发布页的附件中查找 .ipa 文件，下载后需重新自签才能安装。"
-		}
-		ui.Text(hint).Style(style.FontSize(12), style.TextColor(colMuted), style.LineHeight(1.5))
+		ui.Text(updateHintFor(info, inApp, runtime.GOOS)).Style(style.FontSize(12), style.TextColor(colMuted), style.LineHeight(1.5))
 	})
 }
 
+func updateHintFor(info *app.UpdateInfo, inApp bool, goos string) string {
+	if info == nil || !info.HasPackage {
+		return "这个版本暂未提供适用于本机的安装包。"
+	}
+	if inApp {
+		return "下载完成后会打开系统安装，确认后覆盖当前版本。第一次需要允许小幕安装应用。"
+	}
+	if goos == "ios" {
+		if app.DirectIPA(info.DownloadURL) {
+			return "将在浏览器下载未签名 .ipa 文件，下载后需重新自签才能安装。"
+		}
+		return "请在发布页的附件中查找 .ipa 文件，下载后需重新自签才能安装。"
+	}
+	return "下载后按系统提示安装。"
+}
+
 func (s *shell) updateActionLabel(info *app.UpdateInfo) string {
+	return s.updateActionLabelFor(info, runtime.GOOS)
+}
+
+func (s *shell) updateActionLabelFor(info *app.UpdateInfo, goos string) string {
 	if s.settings.updateCtx != nil {
 		switch {
 		case s.settings.updateProgress < 0:
@@ -1633,7 +1645,13 @@ func (s *shell) updateActionLabel(info *app.UpdateInfo) string {
 	if canInstallInApp() && info != nil && app.DirectAPK(info.DownloadURL) {
 		return "下载并安装"
 	}
-	if runtime.GOOS == "ios" || (info != nil && info.DownloadURL == info.ReleaseURL) {
+	if goos == "ios" {
+		if info != nil && app.DirectIPA(info.DownloadURL) {
+			return "下载 IPA（需自签）"
+		}
+		return "查看发布页"
+	}
+	if info != nil && info.DownloadURL == info.ReleaseURL {
 		return "查看发布页"
 	}
 	return "去下载"
@@ -1649,9 +1667,16 @@ func (s *shell) dismissUpdateSheet() {
 	s.settings.sheet = setSheetNone
 }
 
-// DownloadURL can point to an APK even when the release also has an IPA.
+// On iOS, only a verified direct IPA link is opened directly; everything else
+// (including release pages or APK links) falls back to the release page.
 func externalUpdateURL(info *app.UpdateInfo, goos string) string {
+	if info == nil {
+		return ""
+	}
 	if goos == "ios" {
+		if app.DirectIPA(info.DownloadURL) {
+			return info.DownloadURL
+		}
 		return info.ReleaseURL
 	}
 	return info.DownloadURL

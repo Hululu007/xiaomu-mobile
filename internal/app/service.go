@@ -72,7 +72,7 @@ type Service struct {
 	detailFn   func(ctx context.Context, configID int64, platform string, entry library.Entry, videoID string, assets string) (catalog.Detail, error)
 	douban     *douban.Client
 	newDanmaku func() (danmakuSource, error)
-	updateURL  string // latest-release API endpoint; empty = GitHub
+	updateURL  string // test override for GitHub releases; empty uses the normal update flow
 }
 
 // NewService builds the service over a bootstrapped App.
