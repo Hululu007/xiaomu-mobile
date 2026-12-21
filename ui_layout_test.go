@@ -939,11 +939,14 @@ func TestLandscapeDrawersSplitPictureAndRestoreFullscreen(t *testing.T) {
 
 func TestPlayerKeepsEpisodeAndProgressAcrossFullscreen(t *testing.T) {
 	s := fakeShell()
-	p := &playerState{title: "示例影片", epIdx: 1, seekPos: 90}
+	p := &playerState{title: "示例影片", epIdx: 1, seekPos: 90, rate: 1}
 	p.vp.Position = 90 * time.Second
 	p.vp.Duration = 5 * time.Minute
 	s.player = p
 	tt := ui.NewTester(s.view, 390, 700)
+	if err := tt.Click("倍速"); err != nil || p.rate != 1.25 {
+		t.Fatalf("portrait speed tap failed: err=%v rate=%v", err, p.rate)
+	}
 	for _, step := range []struct {
 		label      string
 		fullscreen bool
@@ -954,9 +957,56 @@ func TestPlayerKeepsEpisodeAndProgressAcrossFullscreen(t *testing.T) {
 		if err := tt.Click(step.label); err != nil {
 			t.Fatal(err)
 		}
-		if s.player != p || p.fullscreen != step.fullscreen || p.epIdx != 1 || p.seekPos != 90 || p.vp.Position != 90*time.Second {
-			t.Fatalf("%s changed the playback session, episode or progress", step.label)
+		if s.player != p || p.fullscreen != step.fullscreen || p.epIdx != 1 || p.seekPos != 90 || p.vp.Position != 90*time.Second || p.rate != 1.25 {
+			t.Fatalf("%s changed the playback session, episode, progress or rate", step.label)
 		}
+	}
+}
+
+func TestPortraitPlayerSpeedCycleAndNarrowLayout(t *testing.T) {
+	s := fakeShell()
+	p := &playerState{title: "示例影片", rate: 1}
+	p.seekPos = (1*time.Hour + 23*time.Minute + 45*time.Second).Seconds()
+	p.vp.Duration = 2*time.Hour + 34*time.Minute + 56*time.Second
+	s.player = p
+
+	tt := ui.NewTester(s.view, 320, 700)
+	tt.SetInsets(48, 8, 34, 8)
+	var baseSeek, baseDm, baseRate, baseFS ui.Rect
+	for i, want := range []float64{1, 1.25, 1.5, 2, 0.5, 0.75, 1} {
+		if p.rate != want || p.panel != panelNone || !tt.HasExactText(playerRateText(want)) {
+			t.Fatalf("step %d: rate=%v panel=%d texts=%v", i, p.rate, p.panel, tt.Texts())
+		}
+		play, ok1 := tt.Find("播放")
+		seek, ok2 := tt.Find("播放进度")
+		clock, ok3 := tt.Find("1:23:45/2:34:56")
+		dm, ok4 := tt.Find("弹幕")
+		rate, ok5 := tt.Find("倍速")
+		fs, ok6 := tt.Find("全屏")
+		if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 {
+			t.Fatalf("step %d: missing portrait controls", i)
+		}
+		if play.X < 8 || fs.X+fs.W > 312 || play.X+play.W > seek.X || seek.X+seek.W > clock.X || clock.X+clock.W > dm.X || dm.X+dm.W > rate.X || rate.X+rate.W > fs.X || rate.H > 36 || seek.W < 40 {
+			t.Fatalf("step %d: bad narrow layout: play=%+v seek=%+v clock=%+v dm=%+v rate=%+v fs=%+v", i, play, seek, clock, dm, rate, fs)
+		}
+		if i == 0 {
+			baseSeek, baseDm, baseRate, baseFS = seek, dm, rate, fs
+		} else if seek != baseSeek || dm != baseDm || rate != baseRate || fs != baseFS {
+			t.Fatalf("step %d: layout shifted at %s: seek=%+v dm=%+v rate=%+v fs=%+v", i, playerRateText(want), seek, dm, rate, fs)
+		}
+		if i < 6 {
+			if err := tt.Click("倍速"); err != nil {
+				t.Fatalf("step %d: click 倍速: %v", i, err)
+			}
+		}
+	}
+	dragY := baseSeek.Y + baseSeek.H/2
+	tt.FingerDown(ui.Point{X: baseSeek.X + 8, Y: dragY})
+	tt.FingerMove(ui.Point{X: baseSeek.X + baseSeek.W - 8, Y: dragY})
+	dragged := p.seekValue.Peek()
+	tt.FingerUp(ui.Point{X: baseSeek.X + baseSeek.W - 8, Y: dragY})
+	if dragged <= p.seekPos {
+		t.Fatalf("seek drag did not advance preview: dragged=%v initial=%v", dragged, p.seekPos)
 	}
 }
 
@@ -1122,6 +1172,9 @@ func TestLivePlayerControlsInPortraitAndFullscreen(t *testing.T) {
 			if tt.HasText(label) {
 				t.Errorf("live player unexpectedly shows %q", label)
 			}
+		}
+		if _, ok := tt.Find("倍速"); ok {
+			t.Errorf("live player unexpectedly shows 倍速 (fullscreen=%v)", mode.fullscreen)
 		}
 	}
 }

@@ -1,6 +1,6 @@
 // The player page （播放页）.
 // Portrait: a back button and a slim bar (play, progress, danmaku,
-// fullscreen) sit over the 16:9 stage. Below it are the title, a danmaku
+// speed, fullscreen) sit over the 16:9 stage. Below it are the title, a danmaku
 // capsule, episodes and sources. Fullscreen is landscape: play stays in
 // the center, with 10-second skips beside it and the lock on the right.
 // Danmaku on the stage only toggles once
@@ -1334,6 +1334,8 @@ func (s *shell) playerBottomBar(p *playerState, fullscreen bool) {
 	bar := ui.Row().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0), style.Padding(10, 16, 12, 16), style.Gap(14), style.Align(style.Center)).PassThrough(true)
 	if fullscreen {
 		bar.Style(style.Left(left+14), style.Right(right+14), style.Bottom(bottom+12), style.Gap(12))
+	} else if !p.live {
+		bar.Style(style.Left(left), style.Right(right), style.Padding(10, 6, 12, 6), style.Gap(2))
 	}
 	bar.Children(func() {
 		if fullscreen && !p.live {
@@ -1346,10 +1348,13 @@ func (s *shell) playerBottomBar(p *playerState, fullscreen bool) {
 		s.playerSeek(p)
 		if !p.live {
 			s.playerDanmakuButton(p)
+			rate := ui.Text(playerRateText(p.rate)).Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(colText), style.Padding(8, 4), style.NoShrink(true)).Role(ui.RoleButton).Label("倍速").OnClick(s.action(func() {
+				s.cycleRate(p)
+			}))
+			if !fullscreen {
+				rate.Style(style.Width(42), style.Padding(8, 0), style.TextAlign(style.Center), style.SingleLine(true), style.MaxLines(1))
+			}
 			if fullscreen {
-				ui.Text(playerRateText(p.rate)).Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(colText), style.Padding(8, 4), style.NoShrink(true)).Role(ui.RoleButton).Label("倍速").OnClick(s.action(func() {
-					s.cycleRate(p)
-				}))
 				ui.Text("选集").Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(colText), style.Padding(8, 4), style.NoShrink(true)).
 					Role(ui.RoleButton).OnClick(s.action(func() {
 					p.togglePanel(panelEpisodes)
@@ -1415,7 +1420,11 @@ func (s *shell) playerSeek(p *playerState) {
 		ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0))
 		return
 	}
-	ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(10), style.Align(style.Center)).Children(func() {
+	gap := float32(6)
+	if p.fullscreen {
+		gap = 10
+	}
+	ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(gap), style.Align(style.Center)).Children(func() {
 		hi := max(p.vp.Duration.Seconds(), 1)
 		value := ui.NewSignal(p.seekPos)
 		p.seekValue = value
