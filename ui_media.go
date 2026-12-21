@@ -35,10 +35,11 @@ type mediaState struct {
 }
 
 type mediaPage struct {
-	item   mediaserver.Item
-	items  []mediaserver.Item
-	next   int
-	scroll *ui.ScrollState
+	item      mediaserver.Item
+	items     []mediaserver.Item
+	next      int
+	pauseAuto bool
+	scroll    *ui.ScrollState
 }
 
 func (s *shell) openMediaSettings() {
@@ -355,18 +356,60 @@ func (s *shell) loadMediaPage(m *mediaState, p *mediaPage, start int) {
 			return nil, err
 		}
 		return func() {
-			if start == 0 {
-				p.items = page.Items
-			} else {
-				p.items = append(p.items, page.Items...)
-			}
-			if start > 0 && page.Next <= start {
-				p.next = 0
-			} else {
-				p.next = page.Next
-			}
+			p.applyPage(start, page)
 		}, nil
 	})
+}
+
+func (p *mediaPage) showsEpisodesOnly() bool {
+	return p.item.Type == "Series" || p.item.Type == "Season"
+}
+
+func (p *mediaPage) hasVisibleItems() bool {
+	if p.showsEpisodesOnly() {
+		for _, item := range p.items {
+			if item.Playable {
+				return true
+			}
+		}
+		return false
+	}
+	return len(p.items) > 0
+}
+
+func (p *mediaPage) applyPage(start int, page mediaserver.Page) {
+	episodesOnly := p.showsEpisodesOnly()
+	existing := p.items
+	if start == 0 {
+		existing = nil
+	}
+	seen := make(map[string]struct{}, len(existing)+len(page.Items))
+	for _, it := range existing {
+		if it.ID != "" {
+			seen[it.ID] = struct{}{}
+		}
+	}
+	merged := existing
+	visibleAdded := 0
+	for _, it := range page.Items {
+		if it.ID != "" {
+			if _, dup := seen[it.ID]; dup {
+				continue
+			}
+			seen[it.ID] = struct{}{}
+		}
+		merged = append(merged, it)
+		if !episodesOnly || it.Playable {
+			visibleAdded++
+		}
+	}
+	p.items = merged
+	if page.Next <= start {
+		p.next = 0
+	} else {
+		p.next = page.Next
+	}
+	p.pauseAuto = p.next > 0 && visibleAdded == 0
 }
 
 func (s *shell) mediaBrowseView(m *mediaState, p *mediaPage) {
@@ -375,13 +418,15 @@ func (s *shell) mediaBrowseView(m *mediaState, p *mediaPage) {
 			switch {
 			case p.item.ID == "":
 				s.mediaLibraryTiles(m, p.items)
-			case p.item.Type == "Series" || p.item.Type == "Season":
+			case p.showsEpisodesOnly():
 				s.mediaEpisodeList(m, p)
 			default:
 				s.mediaPosterGrid(m, p)
 			}
 			switch {
-			case len(p.items) > 0:
+			case !m.busy && m.err == "" && p.next > 0 && p.pauseAuto:
+				s.mediaManualNext(m, p)
+			case p.hasVisibleItems():
 				s.paginationFooter(m.busy, m.err, p.next > 0, func() {
 					s.loadMediaPage(m, p, p.next)
 				})
@@ -402,6 +447,19 @@ func (s *shell) mediaBrowseView(m *mediaState, p *mediaPage) {
 				ui.Text("这里还没有内容").Style(style.TextColor(colMuted), style.Padding(8, 16))
 			}
 		})
+	})
+}
+
+func (s *shell) mediaManualNext(m *mediaState, p *mediaPage) {
+	note := "这一页没有可显示的内容"
+	if p.hasVisibleItems() {
+		note = "这一页没有新的可显示内容"
+	}
+	ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Padding(12, 16), style.Gap(8)).Children(func() {
+		ui.Text(note).Style(style.FontSize(13), style.TextColor(colMuted))
+		chip("继续加载", false).Style(style.Padding(6, 16)).Role(ui.RoleButton).OnClick(s.action(func() {
+			s.loadMediaPage(m, p, p.next)
+		}))
 	})
 }
 

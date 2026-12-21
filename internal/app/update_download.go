@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // maxUpdateBytes is a ceiling for one release APK, so a bad response
@@ -27,9 +28,23 @@ var ErrUpdateChecksum = errors.New("update download: cannot verify APK checksum"
 
 var errNotAPK = errors.New("update download: not an apk")
 
-// DirectAPK reports whether rawURL is an https APK on a GitHub release
-// host. Other links stay in the browser.
+var errUpdateUnavailable = errors.New("update download: asset unavailable")
+
+// Only accept the stable release entry, never a signed CDN URL.
+func cnbAPKVersion(rawURL string) string {
+	tail, ok := strings.CutPrefix(rawURL, cnbDownload)
+	v, name, found := strings.Cut(tail, "/")
+	if !ok || !found || !mobileVersion(v) || name != "xiaomu-"+v+".apk" {
+		return ""
+	}
+	return v
+}
+
+// DirectAPK reports whether the installer can handle this release URL.
 func DirectAPK(rawURL string) bool {
+	if cnbAPKVersion(rawURL) != "" {
+		return true
+	}
 	u, err := url.Parse(rawURL)
 	if err != nil || u.User != nil || !strings.EqualFold(u.Scheme, "https") {
 		return false
@@ -51,9 +66,8 @@ func allowedUpdateHost(host string) bool {
 // continues from that offset. The request always starts at rawURL;
 // redirect targets are not stored. A response that ignores Range and
 // returns 200 replaces the partial file. progress may be nil; total is
-// 0 when the server does not say how big the file is. Redirects may
-// only stay on GitHub release hosts. Errors never include the request
-// URL, which can carry a short-lived token.
+// 0 when the server does not say how big the file is.
+// Errors never include the request URL, which can carry a short-lived token.
 func DownloadUpdate(ctx context.Context, rawURL, dest string, progress func(written, total int64)) error {
 	return downloadUpdate(ctx, rawURL, dest, progress, nil, allowedUpdateHost, maxUpdateBytes)
 }
@@ -62,22 +76,52 @@ func downloadUpdate(ctx context.Context, rawURL, dest string, progress func(writ
 	if allow == nil {
 		allow = allowedUpdateHost
 	}
+	if client == nil {
+		client = &http.Client{}
+	}
+	c := &http.Client{Transport: client.Transport, Jar: client.Jar, CheckRedirect: redirectPolicy(allow)}
+	if v := cnbAPKVersion(rawURL); v != "" {
+		c.CheckRedirect = cnbRedirect
+		err := downloadFrom(ctx, rawURL, dest, progress, c, maxBytes, rawURL)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !errors.Is(err, errUpdateUnavailable) {
+			return err
+		}
+		// Retry only transport/HTTP failures. Fetch GitHub's own sums
+		// and resume across origins only for the same expected digest.
+		c.CheckRedirect = redirectPolicy(allowedUpdateHost)
+		fallback := "https://github.com/arixbit/xiaomu-mobile/releases/download/v" + v + "/xiaomu-" + v + ".apk"
+		return downloadFrom(ctx, fallback, dest, progress, c, maxBytes, rawURL)
+	}
 	u, err := url.Parse(rawURL)
 	if err != nil || u.User != nil || !strings.EqualFold(u.Scheme, "https") || !allow(u.Hostname()) || !strings.HasSuffix(strings.ToLower(u.EscapedPath()), ".apk") {
 		return errors.New("update download: refused url")
 	}
-	if client == nil {
-		client = &http.Client{}
+	return downloadFrom(ctx, rawURL, dest, progress, c, maxBytes, "")
+}
+
+func cnbRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) != 1 || req.URL.Scheme != "https" || req.URL.Host != "asset.cnb.cool" || req.URL.User != nil {
+		return http.ErrUseLastResponse
 	}
-	// No Client.Timeout. A total cap would cut off a large APK that is
-	// still transferring. ctx cancels the download; the size cap and
-	// the host check stay in place.
-	client = &http.Client{Transport: client.Transport, Jar: client.Jar, CheckRedirect: redirectPolicy(allow)}
-	// GitHub browser_download_url points to releases/download/<tag>/<asset>.
+	return nil
+}
+
+func downloadFrom(ctx context.Context, rawURL, dest string, progress func(written, total int64), client *http.Client, maxBytes int64, mirrorID string) error {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return errors.New("update download: refused url")
+	}
 	// Resolve the checksum alongside that asset before following any redirects.
 	sums := u.JoinPath("..", "SHA256SUMS")
 	sums.RawQuery, sums.Fragment = "", ""
-	want, err := releaseChecksum(ctx, client, sums.String(), path.Base(u.Path))
+	manifestCtx, cancel := context.WithCancel(ctx)
+	timer := time.AfterFunc(15*time.Second, cancel)
+	want, err := releaseChecksum(manifestCtx, client, sums.String(), path.Base(u.Path))
+	timer.Stop()
+	cancel()
 	if err != nil {
 		return err
 	}
@@ -87,6 +131,9 @@ func downloadUpdate(ctx context.Context, rawURL, dest string, progress func(writ
 	part := dest + ".part"
 	idPath := part + ".id"
 	id := canonicalUpdateURL(u)
+	if mirrorID != "" {
+		id = mirrorID + " " + hex.EncodeToString(want)
+	}
 	offset := partialOffset(part, idPath, id, maxBytes)
 	if err := os.WriteFile(idPath, []byte(id), 0o600); err != nil {
 		return err
@@ -155,6 +202,11 @@ func transferUpdate(ctx context.Context, client *http.Client, rawURL, dest, part
 		}
 		return false, err
 	}
+	// Bound stalled requests without imposing a total APK transfer deadline.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	timer := time.AfterFunc(30*time.Second, cancel)
+	defer timer.Stop()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		if offset > 0 {
@@ -180,7 +232,7 @@ func transferUpdate(ctx context.Context, client *http.Client, rawURL, dest, part
 	switch resp.StatusCode {
 	case http.StatusRequestedRangeNotSatisfiable:
 		if offset == 0 {
-			return false, fmt.Errorf("update download: HTTP %d", resp.StatusCode)
+			return false, updateHTTPError(resp.StatusCode)
 		}
 		if err := f.Close(); err != nil {
 			keep()
@@ -234,7 +286,7 @@ func transferUpdate(ctx context.Context, client *http.Client, rawURL, dest, part
 		if offset > 0 {
 			keep()
 		}
-		return false, fmt.Errorf("update download: HTTP %d", resp.StatusCode)
+		return false, updateHTTPError(resp.StatusCode)
 	}
 
 	if offset > maxBytes {
@@ -245,6 +297,7 @@ func transferUpdate(ctx context.Context, client *http.Client, rawURL, dest, part
 	}
 	src := &progressReader{
 		r:     io.LimitReader(resp.Body, maxBytes+1-offset),
+		timer: timer,
 		n:     offset,
 		total: total,
 		last:  offset,
@@ -256,7 +309,11 @@ func transferUpdate(ctx context.Context, client *http.Client, rawURL, dest, part
 			_ = f.Sync()
 			keep()
 		}
-		return false, downloadError(copyErr)
+		var local *os.PathError
+		if errors.As(copyErr, &local) {
+			return false, local
+		}
+		return false, errUpdateUnavailable
 	}
 	written := offset + n
 	if written > maxBytes {
@@ -348,7 +405,7 @@ func updateAsset(ctx context.Context, client *http.Client, rawURL, accept string
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
-		return nil, fmt.Errorf("update download: HTTP %d", resp.StatusCode)
+		return nil, updateHTTPError(resp.StatusCode)
 	}
 	return resp, nil
 }
@@ -361,7 +418,10 @@ func releaseChecksum(ctx context.Context, client *http.Client, rawURL, name stri
 	defer resp.Body.Close()
 	const limit = 64 << 10
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil || len(data) > limit {
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrUpdateChecksum, errUpdateUnavailable)
+	}
+	if len(data) > limit {
 		return nil, ErrUpdateChecksum
 	}
 	var sum []byte
@@ -402,15 +462,27 @@ func redirectPolicy(allow func(string) bool) func(*http.Request, []*http.Request
 	}
 }
 
+// Transport errors (even nested errors) can contain signed redirect URLs.
 func downloadError(err error) error {
 	if err == nil {
 		return nil
 	}
 	var ue *url.Error
 	if errors.As(err, &ue) && ue.Err != nil {
-		return fmt.Errorf("update download: %s", ue.Err.Error())
+		err = ue.Err
 	}
-	return fmt.Errorf("update download: %s", err.Error())
+	switch err.Error() {
+	case "connection refused", "refused redirect", "too many redirects":
+		return fmt.Errorf("%w: %s", errUpdateUnavailable, err.Error())
+	}
+	return errUpdateUnavailable
+}
+
+func updateHTTPError(status int) error {
+	if status >= 400 {
+		return fmt.Errorf("%w: HTTP %d", errUpdateUnavailable, status)
+	}
+	return fmt.Errorf("update download: HTTP %d", status)
 }
 
 func apkMagic(path string) error {
@@ -430,6 +502,7 @@ func apkMagic(path string) error {
 }
 
 type progressReader struct {
+	timer *time.Timer
 	r     io.Reader
 	n     int64
 	total int64
@@ -440,6 +513,7 @@ type progressReader struct {
 func (p *progressReader) Read(b []byte) (int, error) {
 	n, err := p.r.Read(b)
 	if n > 0 {
+		p.timer.Reset(30 * time.Second)
 		p.n += int64(n)
 		if p.fn != nil && (p.n-p.last >= 256<<10 || (p.total > 0 && p.n*100/p.total != p.last*100/p.total)) {
 			p.last = p.n

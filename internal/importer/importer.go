@@ -8,7 +8,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/url"
 	"strings"
 	"time"
@@ -68,6 +67,12 @@ func Import(ctx context.Context, st *store.Store, rawURL string, opts Options) (
 		fetch = config.HTTPFetcher(nil)
 	}
 	results, err := importDoc(ctx, st, rawURL, opts.Name, fetch, opts.Kind, 0)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if failure, ok := err.(lineError); ok {
+		return nil, failure.error
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -84,33 +89,59 @@ func Import(ctx context.Context, st *store.Store, rawURL string, opts Options) (
 	return results, nil
 }
 
+// Only document failures are skippable inside a depot. Store and
+// cancellation errors propagate unchanged through nested depots.
+type lineError struct{ error }
+
+func importLine(ctx context.Context, st *store.Store, lines []config.Line, i int, fetch config.Fetcher, kind Kind, depth int) ([]Result, error) {
+	line := lines[i]
+	if len(lines) == 1 {
+		return importDoc(ctx, st, line.URL, line.Name, fetch, kind, depth)
+	}
+	// Import always sets a deadline. Redistribute unused time among the
+	// remaining lines, reserving time to finish even if the last one stalls.
+	deadline, _ := ctx.Deadline()
+	budget := time.Until(deadline) / time.Duration(max(2, len(lines)-i))
+	child, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	results, err := importDoc(child, st, line.URL, line.Name, fetch, kind, depth)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err == context.DeadlineExceeded && child.Err() == context.DeadlineExceeded {
+		return nil, lineError{err}
+	}
+	return results, err
+}
+
 func importDoc(ctx context.Context, st *store.Store, rawURL, name string, fetch config.Fetcher, kind Kind, depth int) ([]Result, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if depth > 4 {
-		return nil, fmt.Errorf("配置仓库嵌套超过 4 层")
+		return nil, lineError{errors.New("配置仓库嵌套超过 4 层")}
 	}
 	doc, err := config.Read(ctx, rawURL, fetch)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if err != nil {
-		if kind != Live {
-			recordError(st, rawURL, err)
+		if errors.Is(err, context.Canceled) {
+			return nil, err
 		}
-		return nil, err
+		if kind == Live {
+			return nil, lineError{err}
+		}
+		return nil, recordError(st, rawURL, err)
 	}
 	if len(doc.Lines) > 0 && len(doc.Sites) == 0 {
 		var results []Result
 		var firstErr error
-		for _, line := range doc.Lines {
-			if err := ctx.Err(); err != nil {
-				if firstErr == nil {
-					firstErr = err
-				}
-				break
-			}
-			lineResults, err := importDoc(ctx, st, line.URL, line.Name, fetch, kind, depth+1)
+		for i := range doc.Lines {
+			lineResults, err := importLine(ctx, st, doc.Lines, i, fetch, kind, depth+1)
 			if err != nil {
-				// A live depot is a menu of playlists. One dead line
-				// must not throw away the lines that did load.
-				if kind != Live {
-					return results, err
+				if _, ok := err.(lineError); !ok {
+					return nil, err
 				}
 				if firstErr == nil {
 					firstErr = err
@@ -119,17 +150,20 @@ func importDoc(ctx context.Context, st *store.Store, rawURL, name string, fetch 
 			}
 			results = append(results, lineResults...)
 		}
-		if kind == Live && len(results) == 0 {
+		if len(results) == 0 {
 			if firstErr != nil {
 				return nil, firstErr
 			}
-			return nil, errors.New("这个地址里没有直播频道")
+			if kind == Live {
+				return nil, lineError{errors.New("这个地址里没有直播频道")}
+			}
+			return nil, lineError{ErrNoSites}
 		}
 		return results, nil
 	}
 	if kind == Live {
 		if len(doc.Lives) == 0 {
-			return nil, errors.New("这个地址里没有直播频道")
+			return nil, lineError{errors.New("这个地址里没有直播频道")}
 		}
 		result := Result{Name: displayName(name, doc.URL), URL: doc.URL}
 		added, err := st.AddStandaloneLiveSource(result.Name, doc.URL)
@@ -143,12 +177,10 @@ func importDoc(ctx context.Context, st *store.Store, rawURL, name string, fetch 
 	}
 	if kind == VOD && len(doc.Sites) == 0 {
 		err := errors.New("这个地址里没有影视站点")
-		recordError(st, doc.URL, err)
-		return nil, err
+		return nil, recordError(st, doc.URL, err)
 	}
 	if len(doc.Sites) == 0 && len(doc.Lives) == 0 {
-		recordError(st, doc.URL, ErrNoSites)
-		return nil, ErrNoSites
+		return nil, recordError(st, doc.URL, ErrNoSites)
 	}
 	result := Result{Name: displayName(name, doc.URL), URL: doc.URL}
 	if len(doc.Sites) > 0 {
@@ -201,8 +233,14 @@ func importDoc(ctx context.Context, st *store.Store, rawURL, name string, fetch 
 			// in-memory concern.
 			continue
 		}
-		if result.ConfigID == 0 && liveExists(st, liveURL) {
-			continue
+		if result.ConfigID == 0 {
+			exists, err := liveExists(st, liveURL)
+			if err != nil {
+				return nil, err
+			}
+			if exists {
+				continue
+			}
 		}
 		if _, err := st.AddLiveSource(store.LiveSource{
 			ConfigID:     result.ConfigID,
@@ -284,17 +322,20 @@ func displayName(name, rawURL string) string {
 
 // recordError stores the latest failure on an already-known config row
 // (refresh path); a brand-new address has no row yet and is skipped.
-func recordError(st *store.Store, rawURL string, err error) {
+func recordError(st *store.Store, rawURL string, err error) error {
 	configs, listErr := st.ListConfigs()
 	if listErr != nil {
-		return
+		return listErr
 	}
 	for _, cfg := range configs {
 		if cfg.URL == rawURL {
-			_ = st.RecordConfigError(cfg.ID, err.Error())
-			return
+			if saveErr := st.RecordConfigError(cfg.ID, err.Error()); saveErr != nil {
+				return saveErr
+			}
+			break
 		}
 	}
+	return lineError{err}
 }
 
 func deleteConfigLives(st *store.Store, configID int64) error {
@@ -312,15 +353,15 @@ func deleteConfigLives(st *store.Store, configID int64) error {
 	return nil
 }
 
-func liveExists(st *store.Store, rawURL string) bool {
+func liveExists(st *store.Store, rawURL string) (bool, error) {
 	lives, err := st.ListLiveSources()
 	if err != nil {
-		return false
+		return false, err
 	}
 	for _, live := range lives {
 		if live.ConfigID == 0 && live.URL == rawURL {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }

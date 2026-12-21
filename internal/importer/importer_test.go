@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/arixbit/xiaomu-mobile/internal/config"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
@@ -259,6 +261,83 @@ func TestEntriesRoundTrip(t *testing.T) {
 	}
 }
 
+func TestImportDepotSkipsBrokenLines(t *testing.T) {
+	st := openTestStore(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/depot.json", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"urls":[
+			{"name":"打不开","url":"/broken"},
+			{"name":"挺好分享","url":"/ok.json"},
+			{"name":"空的","url":"/empty.json"},
+			{"name":"备用","url":"/backup.json"}
+		]}`))
+	})
+	mux.HandleFunc("/broken", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte("<html><title>403 Forbidden</title></html>"))
+	})
+	goodLine := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"sites":[{"key":"ok","name":"可用站","type":1,"api":"https://example.com/ok"}]}`))
+	}
+	mux.HandleFunc("/ok.json", goodLine)
+	mux.HandleFunc("/backup.json", goodLine)
+	mux.HandleFunc("/empty.json", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"sites":[]}`))
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+
+	results, err := Import(context.Background(), st, server.URL+"/depot.json", Options{Kind: VOD, SetCurrent: true})
+	if err != nil {
+		t.Fatalf("Import depot: %v", err)
+	}
+	if len(results) != 2 || results[0].Name != "挺好分享" || results[0].SiteCount != 1 {
+		t.Fatalf("results = %+v", results)
+	}
+	configs, err := st.ListConfigs()
+	if err != nil {
+		t.Fatalf("ListConfigs: %v", err)
+	}
+	if len(configs) != 2 || configs[0].URL != server.URL+"/ok.json" {
+		t.Fatalf("configs = %+v", configs)
+	}
+	current, err := st.CurrentConfig()
+	if err != nil {
+		t.Fatalf("CurrentConfig: %v", err)
+	}
+	if current.ID != results[0].ConfigID {
+		t.Fatalf("current = %+v, want the loaded line", current)
+	}
+}
+
+func TestImportDepotFailsWhenEveryLineFails(t *testing.T) {
+	st := openTestStore(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/depot.json", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"urls":[{"name":"打不开","url":"/broken"}]}`))
+	})
+	mux.HandleFunc("/broken", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte("<html>403</html>"))
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+
+	if _, err := Import(context.Background(), st, server.URL+"/depot.json", Options{Kind: VOD}); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("Import depot err = %v, want the broken line's 403", err)
+	}
+	configs, err := st.ListConfigs()
+	if err != nil {
+		t.Fatalf("ListConfigs: %v", err)
+	}
+	if len(configs) != 0 {
+		t.Fatalf("configs = %+v, want none", configs)
+	}
+}
+
 func TestImportLiveDepotSkipsBrokenLines(t *testing.T) {
 	st := openTestStore(t)
 	mux := http.NewServeMux()
@@ -337,5 +416,89 @@ func TestImportLiveDepotFailsWhenEveryLineFails(t *testing.T) {
 	}
 	if len(lives) != 0 {
 		t.Fatalf("lives = %+v, want none", lives)
+	}
+}
+
+func TestImportDepotStopsOnFatalError(t *testing.T) {
+	server := testServer(t)
+	for _, failure := range []string{"cancel", "store"} {
+		t.Run(failure, func(t *testing.T) {
+			st := openTestStore(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			fetch := config.HTTPFetcher(nil)
+			opts := Options{Kind: VOD, Fetch: func(ctx context.Context, u string) (config.Response, error) {
+				if u == server.URL+"/line-b.json" {
+					if failure == "cancel" {
+						cancel()
+						return config.Response{}, ctx.Err()
+					}
+					if err := st.Close(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return fetch(ctx, u)
+			}}
+			_, err := Import(ctx, st, server.URL+"/depot.json", opts)
+			if err == nil || (failure == "cancel" && !errors.Is(err, context.Canceled)) {
+				t.Fatalf("Import after %s = %v", failure, err)
+			}
+		})
+	}
+}
+
+func TestImportDepotBlockedLine(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/depot", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"urls":[{"name":"超时","url":"/slow"},{"name":"可用","url":"/ok"}]}`))
+	})
+	mux.HandleFunc("/slow", func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	})
+	mux.HandleFunc("/ok", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"sites":[{"key":"ok","name":"站点","type":1,"api":"https://example.com/vod"}],"lives":[{"name":"频道","url":"https://example.com/live.m3u"}]}`))
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	for name, kind := range map[string]Kind{"vod": VOD, "live": Live} {
+		t.Run(name, func(t *testing.T) {
+			st := openTestStore(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+			defer cancel()
+			results, err := Import(ctx, st, server.URL+"/depot", Options{Kind: kind, SetCurrent: true})
+			if err != nil || len(results) != 1 || results[0].URL != server.URL+"/ok" {
+				t.Fatalf("healthy line after timeout: results=%+v err=%v", results, err)
+			}
+			if kind == Live {
+				lives, err := st.ListLiveSources()
+				if err != nil || len(lives) != 1 || lives[0].URL != results[0].URL {
+					t.Fatalf("live sources=%+v err=%v", lives, err)
+				}
+			} else if current, err := st.CurrentConfig(); err != nil || current.ID != results[0].ConfigID {
+				t.Fatalf("current=%+v err=%v", current, err)
+			}
+		})
+	}
+}
+
+func TestImportSingleLineKeepsRootDeadline(t *testing.T) {
+	st := openTestStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	root, _ := ctx.Deadline()
+	fetch := func(ctx context.Context, u string) (config.Response, error) {
+		if deadline, ok := ctx.Deadline(); !ok || !deadline.Equal(root) {
+			t.Fatalf("single line deadline=%v want %v", deadline, root)
+		}
+		if strings.HasSuffix(u, "/depot") {
+			return config.Response{Status: 200, Body: []byte(`{"urls":[{"name":"唯一","url":"/slow"}]}`)}, nil
+		}
+		<-ctx.Done()
+		return config.Response{}, ctx.Err()
+	}
+	_, err := Import(ctx, st, "https://example.com/depot", Options{Kind: VOD, Fetch: fetch})
+	if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != context.DeadlineExceeded {
+		t.Fatalf("root deadline: err=%v ctx=%v", err, ctx.Err())
 	}
 }

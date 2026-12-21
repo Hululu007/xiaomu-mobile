@@ -62,6 +62,26 @@ entitlement（APNs、iCloud、App Groups 等），否则重签名后可能装不
 浏览内容并直接播放。服务端转码暂未开放。
 备份恢复 UI 不做（格式预留）、导出日志 UI 不做（本地日志保留）。
 
+## 发布与 CNB 镜像同步
+
+发布操作先阅读 `docs/release.md`。GitHub 是移动端权威发布源，CNB 只保存经过验证的公开下载副本。
+
+CNB 仓库地址是 `https://cnb.cool/arixbit/xiaomu-releases`。移动端 Release 使用 `mobile-vX.Y.Z` 标签。桌面端副本使用 `desktop-vX.Y.Z` 标签。
+
+每次正式发布必须完成以下检查：
+
+- 在同一次已实测的移动端构建中取得 APK、IPA 和 `SHA256SUMS`
+- 核对 Android 发布证书、安装覆盖升级、启动、播放和更新入口
+- 核对 iOS 自签安装、启动、播放、续签和更新入口
+- 将已验证文件的同字节副本上传到 CNB，不重新打包、不替换校验文件
+- 验证 CNB 匿名下载和文件哈希
+- 官网和移动端更新源切换到 CNB 前完成端到端验证
+- 发布后记录每个 CNB 附件的 `download_count`
+- 保留 GitHub 历史 Release 和已有安装包
+- 不把 CNB 访问令牌写入仓库、日志或文档
+
+当前移动端旧版更新地址内置在已发布程序中。旧版用户首次升级仍需走 GitHub，接入 CNB 的新版本安装后才使用新的默认更新源。
+
 ## 工作规矩
 
 改动小而简单，先删后加，不加没要的功能。不往 `main` 推，走 PR
