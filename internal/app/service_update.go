@@ -2,6 +2,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,17 +12,24 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Version is the app version. mygo.json's version field is the
 // build manifest's copy; keep the two in step when releasing.
-const Version = "0.1.11"
+const Version = "0.1.12"
 
 // The releases list includes published prereleases used to distribute betas.
 const updateLatestURL = "https://api.github.com/repos/arixbit/xiaomu-mobile/releases?per_page=20"
 
-const cnbReleases = "https://cnb.cool/arixbit/xiaomu-releases/-/releases"
-const cnbDownload = cnbReleases + "/download/mobile-v"
+const (
+	primaryOrigin  = "https://dl.arixbit.me"
+	backupOrigin   = "https://xiaomu.arixbit.me"
+	manifestPath   = "/mobile/stable/downloads.json"
+	mobilePath     = "/mobile/v"
+	githubReleases = "https://github.com/arixbit/xiaomu-mobile/releases"
+	githubDownload = githubReleases + "/download/v"
+)
 
 // UpdateInfo is the result of a CheckUpdate call.
 type UpdateInfo struct {
@@ -29,7 +37,7 @@ type UpdateInfo struct {
 	HasPackage    bool   // release includes an installer for this platform
 	LatestVersion string // release tag without the leading "v"
 	Notes         string // release body, may be empty
-	DownloadURL   string // APK direct link, or the release page when no APK asset
+	DownloadURL   string // direct installer link or manual release page
 	ReleaseURL    string // release page
 }
 
@@ -38,7 +46,6 @@ type ghRelease struct {
 	Draft      bool           `json:"draft"`
 	Prerelease bool           `json:"prerelease"`
 	Body       string         `json:"body"`
-	HTMLURL    string         `json:"html_url"`
 	Assets     []releaseAsset `json:"assets"`
 }
 
@@ -47,117 +54,170 @@ type releaseAsset struct {
 	BrowserDownloadURL string `json:"browser_download_url"`
 }
 
-// CheckUpdate prefers the matching CNB mirror, without letting an old
-// mirror hide a new GitHub release or a platform-specific prerelease.
-func (s *Service) CheckUpdate(ctx context.Context) (UpdateInfo, error) {
-	if s.updateURL != "" {
-		return checkUpdate(ctx, "", s.updateURL, runtime.GOOS)
-	}
-	return checkUpdate(ctx, cnbReleases+"?page_size=20", updateLatestURL, runtime.GOOS)
+type downloadManifest struct {
+	Version string `json:"version"`
+	Notes   string `json:"notes"`
+	Assets  []struct {
+		Name string `json:"name"`
+		URL  string `json:"url"`
+	} `json:"assets"`
 }
 
-func checkUpdate(ctx context.Context, mirrorURL, githubURL, platform string) (UpdateInfo, error) {
-	var mirrors []ghRelease
-	if mirrorURL != "" {
-		mirrors, _ = fetchReleases(ctx, mirrorURL, "application/json", 4*time.Second)
+// encoding/json accepts duplicate and case-insensitive keys and replaces
+// malformed Unicode. Apply the stricter contract only to our stable manifest.
+func (m *downloadManifest) UnmarshalJSON(data []byte) error {
+	if !validManifestValue(json.NewDecoder(bytes.NewReader(data)), 0) {
+		return fmt.Errorf("invalid download manifest")
 	}
+	type manifest downloadManifest
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	return dec.Decode((*manifest)(m))
+}
+
+func validManifestValue(dec *json.Decoder, depth int) bool {
+	token, err := dec.Token()
+	if err != nil {
+		return false
+	}
+	if s, ok := token.(string); ok {
+		return !strings.ContainsRune(s, utf8.RuneError)
+	}
+	// Root object, assets array, asset object. Each has at most three entries.
+	if depth >= 3 || (token != json.Delim('{') && token != json.Delim('[')) {
+		return false
+	}
+	seen := make(map[string]bool)
+	for i := 0; dec.More(); i++ {
+		if i == 3 {
+			return false
+		}
+		if token == json.Delim('{') {
+			key, err := dec.Token()
+			name, ok := key.(string)
+			if err != nil || !ok || strings.Trim(name, "abcdefghijklmnopqrstuvwxyz") != "" || seen[name] {
+				return false
+			}
+			seen[name] = true
+		}
+		if !validManifestValue(dec, depth+1) {
+			return false
+		}
+	}
+	_, err = dec.Token()
+	return err == nil
+}
+
+func (s *Service) CheckUpdate(ctx context.Context) (UpdateInfo, error) {
+	if s.updateURL != "" {
+		return checkGitHub(ctx, s.updateURL, runtime.GOOS, UpdateInfo{}, nil)
+	}
+	return checkUpdate(ctx, runtime.GOOS, nil)
+}
+
+func checkUpdate(ctx context.Context, platform string, transport http.RoundTripper) (UpdateInfo, error) {
+	var stable UpdateInfo
+	for _, origin := range []string{primaryOrigin, backupOrigin} {
+		if ctx.Err() != nil {
+			return UpdateInfo{}, ctx.Err()
+		}
+		var manifest downloadManifest
+		if fetchUpdateJSON(ctx, transport, origin+manifestPath, "application/json", 2*time.Second, 64<<10, &manifest) == nil {
+			stable = manifest.update(origin, platform)
+			if stable.HasPackage {
+				break
+			}
+		}
+	}
+	return checkGitHub(ctx, updateLatestURL, platform, stable, transport)
+}
+
+// GitHub remains authoritative for withdrawals and platform-specific betas.
+// Keep the entire check within the previous 4 + 11 second budget.
+func checkGitHub(ctx context.Context, endpoint, platform string, stable UpdateInfo, transport http.RoundTripper) (UpdateInfo, error) {
 	if ctx.Err() != nil {
 		return UpdateInfo{}, ctx.Err()
 	}
-	// A complete mirror at least as new as this install can answer
-	// on its own. Give GitHub a short chance to report a newer build.
-	mirror := mirrorUpdate(mirrors, platform)
 	timeout := 11 * time.Second
-	if mirror.HasPackage {
+	if stable.HasPackage {
 		timeout = 2 * time.Second
 	}
-	releases, err := fetchReleases(ctx, githubURL, "application/vnd.github+json", timeout)
+	var releases []ghRelease
+	err := fetchUpdateJSON(ctx, transport, endpoint, "application/vnd.github+json", timeout, 4<<20, &releases)
 	if ctx.Err() != nil {
 		return UpdateInfo{}, ctx.Err()
 	}
 	if err != nil {
-		if mirror.HasPackage {
-			return mirror, nil
+		if stable.HasPackage {
+			return stable, nil
 		}
 		return UpdateInfo{}, err
 	}
-	// A successful empty or draft-only list is authoritative too.
-	official := availableUpdate(releases, platform)
-	if official.HasPackage {
-		for _, rel := range mirrors {
-			if rel.TagName != "mobile-v"+official.LatestVersion {
-				continue
-			}
-			if match := mirrorUpdate([]ghRelease{rel}, platform); match.HasPackage {
-				match.Notes = official.Notes
-				return match, nil
-			}
-		}
-	}
-	return official, nil
+	return availableUpdate(releases, platform, stable), nil
 }
 
-func fetchReleases(ctx context.Context, endpoint, accept string, timeout time.Duration) ([]ghRelease, error) {
+func fetchUpdateJSON(ctx context.Context, transport http.RoundTripper, endpoint, accept string, timeout time.Duration, limit int64, dst any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, err
+		return fmt.Errorf("update check: invalid endpoint")
 	}
 	req.Header.Set("Accept", accept)
 	req.Header.Set("User-Agent", "xiaomu-mobile/"+Version)
-	client := &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error {
+	client := &http.Client{Transport: transport, Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("update check: request failed")
+		return fmt.Errorf("update check: request failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("update check: HTTP %d", resp.StatusCode)
+		return fmt.Errorf("update check: HTTP %d", resp.StatusCode)
 	}
-	var releases []ghRelease
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&releases); err != nil {
-		return nil, err
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil || int64(len(data)) > limit || json.Unmarshal(data, dst) != nil {
+		return fmt.Errorf("update check: invalid response")
 	}
-	return releases, nil
+	return nil
 }
 
 func mobileVersion(version string) bool {
-	return strings.Count(version, ".") == 2 && numericReleaseVersion(version)
-}
-
-// A mirror is usable only as a set. Never use a CDN link from metadata.
-func mirrorUpdate(releases []ghRelease, platform string) UpdateInfo {
-	var best UpdateInfo
-	for _, rel := range releases {
-		v, ok := strings.CutPrefix(rel.TagName, "mobile-v")
-		if !ok || rel.Draft || rel.Prerelease || !mobileVersion(v) ||
-			compareVersions(v, Version) < 0 ||
-			compareVersions(v, best.LatestVersion) <= 0 {
-			continue
-		}
-		base := cnbDownload + v + "/"
-		apk, ipa := "xiaomu-"+v+".apk", "xiaomu-"+v+".ipa"
-		assets := make(map[string]string)
-		for _, asset := range rel.Assets {
-			assets[asset.Name] = asset.BrowserDownloadURL
-		}
-		if assets[apk] != base+apk || assets[ipa] != base+ipa || assets["SHA256SUMS"] != base+"SHA256SUMS" {
-			continue
-		}
-		page := cnbReleases + "/tag/" + rel.TagName
-		best = UpdateInfo{HasUpdate: compareVersions(v, Version) > 0, HasPackage: true, LatestVersion: v,
-			Notes: rel.Body, ReleaseURL: page, DownloadURL: base + apk}
-		if platform == "ios" {
-			best.DownloadURL = page
+	if strings.Count(version, ".") != 2 || !numericReleaseVersion(version) {
+		return false
+	}
+	for part := range strings.SplitSeq(version, ".") {
+		if len(part) > 1 && part[0] == '0' {
+			return false
 		}
 	}
-	return best
+	return true
+}
+
+func (m downloadManifest) update(origin, platform string) UpdateInfo {
+	v := m.Version
+	if !mobileVersion(v) || compareVersions(v, Version) < 0 || len(m.Assets) != 3 {
+		return UpdateInfo{}
+	}
+	dir := mobilePath + v + "/"
+	apk, ipa := "xiaomu-"+v+".apk", "xiaomu-"+v+".ipa"
+	missing := map[string]bool{apk: true, ipa: true, "SHA256SUMS": true}
+	for _, a := range m.Assets {
+		if !missing[a.Name] || a.URL != primaryOrigin+dir+a.Name {
+			return UpdateInfo{}
+		}
+		delete(missing, a.Name)
+	}
+	name := apk
+	if platform == "ios" {
+		name = ipa
+	}
+	return UpdateInfo{HasUpdate: compareVersions(v, Version) > 0, HasPackage: true, LatestVersion: v,
+		Notes: m.Notes, ReleaseURL: githubReleases + "/tag/v" + v, DownloadURL: origin + dir + name}
 }
 
 // A newer release for just one platform must not hide an available
 // update for the other. Keep the release page as a manual fallback.
-func availableUpdate(releases []ghRelease, platform string) UpdateInfo {
+func availableUpdate(releases []ghRelease, platform string, stable UpdateInfo) UpdateInfo {
 	suffix := ".apk"
 	if platform == "ios" {
 		suffix = ".ipa"
@@ -168,23 +228,32 @@ func availableUpdate(releases []ghRelease, platform string) UpdateInfo {
 		if rel.Draft || !numericReleaseVersion(version) {
 			continue
 		}
+		page := githubReleases + "/tag/" + strings.TrimSpace(rel.TagName)
 		info := UpdateInfo{
 			HasUpdate:     compareVersions(version, Version) > 0,
 			LatestVersion: version,
 			Notes:         rel.Body,
-			DownloadURL:   rel.HTMLURL,
-			ReleaseURL:    rel.HTMLURL,
+			DownloadURL:   page,
+			ReleaseURL:    page,
 		}
 		for _, a := range rel.Assets {
 			if a.BrowserDownloadURL == "" {
 				continue
 			}
 			name := strings.ToLower(a.Name)
-			if strings.HasSuffix(name, ".apk") && info.DownloadURL == rel.HTMLURL {
+			// Nonstandard historical assets still have the manual release page.
+			if platform != "ios" && a.Name == "xiaomu-"+version+".apk" && installerVersion(a.BrowserDownloadURL, githubDownload, ".apk") == version {
 				info.DownloadURL = a.BrowserDownloadURL
 			}
 			if strings.HasSuffix(name, suffix) {
 				info.HasPackage = true
+			}
+		}
+		if !rel.Prerelease && info.HasPackage && stable.HasPackage && version == stable.LatestVersion {
+			info.DownloadURL = stable.DownloadURL
+			info.ReleaseURL = stable.ReleaseURL
+			if info.Notes == "" {
+				info.Notes = stable.Notes
 			}
 		}
 		if latest.LatestVersion == "" || compareVersions(version, latest.LatestVersion) > 0 {

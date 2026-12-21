@@ -22,16 +22,94 @@ import (
 )
 
 func TestExternalUpdateURL(t *testing.T) {
-	// Both an APK-only release and one with an IPA yield these same two URLs.
-	info := &app.UpdateInfo{
-		ReleaseURL:  "https://example.com/releases/v9.9.9",
-		DownloadURL: "https://example.com/dl/xiaomu-9.9.9.apk",
+	apkInfo := &app.UpdateInfo{
+		HasPackage:  true,
+		ReleaseURL:  "https://github.com/arixbit/xiaomu-mobile/releases/tag/v9.9.9",
+		DownloadURL: "https://dl.arixbit.me/mobile/v9.9.9/xiaomu-9.9.9.apk",
 	}
-	if got := externalUpdateURL(info, "ios"); got != info.ReleaseURL {
-		t.Fatalf("iOS opened %q, want release page", got)
+	if got := externalUpdateURL(apkInfo, "ios"); got != apkInfo.ReleaseURL {
+		t.Fatalf("iOS opened APK %q, want release page", got)
 	}
-	if got := externalUpdateURL(info, "android"); got != info.DownloadURL {
+	if got := externalUpdateURL(apkInfo, "android"); got != apkInfo.DownloadURL {
 		t.Fatalf("Android opened %q, want APK", got)
+	}
+
+	for _, directIPA := range []string{
+		"https://dl.arixbit.me/mobile/v9.9.9/xiaomu-9.9.9.ipa",
+		"https://xiaomu.arixbit.me/mobile/v9.9.9/xiaomu-9.9.9.ipa",
+	} {
+		ipaInfo := &app.UpdateInfo{
+			HasPackage:  true,
+			ReleaseURL:  "https://github.com/arixbit/xiaomu-mobile/releases/tag/v9.9.9",
+			DownloadURL: directIPA,
+		}
+		if got := externalUpdateURL(ipaInfo, "ios"); got != directIPA {
+			t.Fatalf("iOS direct IPA opened %q, want %q", got, directIPA)
+		}
+	}
+
+	for _, fallbackURL := range []string{
+		"https://github.com/arixbit/xiaomu-mobile/releases/tag/v9.9.9",
+		"https://github.com/arixbit/xiaomu-mobile/releases/download/v9.9.9/xiaomu-9.9.9.ipa",
+		"https://example.com/mobile/v9.9.9/xiaomu-9.9.9.ipa",
+		"https://dl.arixbit.me/mobile/v9.9.9/xiaomu-9.9.9.ipa?x=1",
+	} {
+		info := &app.UpdateInfo{
+			HasPackage:  true,
+			ReleaseURL:  "https://github.com/arixbit/xiaomu-mobile/releases/tag/v9.9.9",
+			DownloadURL: fallbackURL,
+		}
+		if got := externalUpdateURL(info, "ios"); got != info.ReleaseURL {
+			t.Fatalf("iOS fallback (%q) opened %q, want release page", fallbackURL, got)
+		}
+	}
+}
+
+func TestIOSUpdateCopy(t *testing.T) {
+	s := &shell{}
+	direct := &app.UpdateInfo{
+		HasUpdate:   true,
+		HasPackage:  true,
+		ReleaseURL:  "https://github.com/arixbit/xiaomu-mobile/releases/tag/v9.9.9",
+		DownloadURL: "https://dl.arixbit.me/mobile/v9.9.9/xiaomu-9.9.9.ipa",
+	}
+	if got := s.updateActionLabelFor(direct, "ios"); got != "下载 IPA（需自签）" {
+		t.Fatalf("iOS direct IPA label = %q, want 下载 IPA（需自签）", got)
+	}
+	if got := updateHintFor(direct, false, "ios"); got != "将在浏览器下载未签名 .ipa 文件，下载后需重新自签才能安装。" {
+		t.Fatalf("iOS direct IPA hint = %q", got)
+	}
+
+	backupDirect := *direct
+	backupDirect.DownloadURL = "https://xiaomu.arixbit.me/mobile/v9.9.9/xiaomu-9.9.9.ipa"
+	if got := s.updateActionLabelFor(&backupDirect, "ios"); got != "下载 IPA（需自签）" {
+		t.Fatalf("iOS backup direct IPA label = %q, want 下载 IPA（需自签）", got)
+	}
+
+	ghFallback := &app.UpdateInfo{
+		HasUpdate:   true,
+		HasPackage:  true,
+		ReleaseURL:  "https://github.com/arixbit/xiaomu-mobile/releases/tag/v9.9.9",
+		DownloadURL: "https://github.com/arixbit/xiaomu-mobile/releases/tag/v9.9.9",
+	}
+	if got := s.updateActionLabelFor(ghFallback, "ios"); got != "查看发布页" {
+		t.Fatalf("iOS GitHub fallback label = %q, want 查看发布页", got)
+	}
+	if got := updateHintFor(ghFallback, false, "ios"); got != "请在发布页的附件中查找 .ipa 文件，下载后需重新自签才能安装。" {
+		t.Fatalf("iOS GitHub fallback hint = %q", got)
+	}
+
+	apkURL := &app.UpdateInfo{
+		HasUpdate:   true,
+		HasPackage:  true,
+		ReleaseURL:  "https://github.com/arixbit/xiaomu-mobile/releases/tag/v9.9.9",
+		DownloadURL: "https://dl.arixbit.me/mobile/v9.9.9/xiaomu-9.9.9.apk",
+	}
+	if got := s.updateActionLabelFor(apkURL, "ios"); got != "查看发布页" {
+		t.Fatalf("iOS APK URL label = %q, want 查看发布页", got)
+	}
+	if got := updateHintFor(apkURL, false, "ios"); got != "请在发布页的附件中查找 .ipa 文件，下载后需重新自签才能安装。" {
+		t.Fatalf("iOS APK URL hint = %q", got)
 	}
 }
 

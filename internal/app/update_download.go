@@ -30,38 +30,41 @@ var errNotAPK = errors.New("update download: not an apk")
 
 var errUpdateUnavailable = errors.New("update download: asset unavailable")
 
-// Only accept the stable release entry, never a signed CDN URL.
-func cnbAPKVersion(rawURL string) string {
-	tail, ok := strings.CutPrefix(rawURL, cnbDownload)
+const cnbDownload = "https://cnb.cool/arixbit/xiaomu-releases/-/releases/download/mobile-v"
+
+func installerVersion(rawURL, prefix, suffix string) string {
+	tail, ok := strings.CutPrefix(rawURL, prefix)
 	v, name, found := strings.Cut(tail, "/")
-	if !ok || !found || !mobileVersion(v) || name != "xiaomu-"+v+".apk" {
+	if !ok || !found || !mobileVersion(v) || name != "xiaomu-"+v+suffix {
 		return ""
 	}
 	return v
 }
 
-// DirectAPK reports whether the installer can handle this release URL.
-func DirectAPK(rawURL string) bool {
-	if cnbAPKVersion(rawURL) != "" {
-		return true
-	}
-	u, err := url.Parse(rawURL)
-	if err != nil || u.User != nil || !strings.EqualFold(u.Scheme, "https") {
-		return false
-	}
-	if !allowedUpdateHost(u.Hostname()) {
-		return false
-	}
-	return strings.HasSuffix(strings.ToLower(u.EscapedPath()), ".apk")
+// DirectIPA recognizes only the two stable, versioned IPA entry points.
+func DirectIPA(rawURL string) bool {
+	return installerVersion(rawURL, primaryOrigin+mobilePath, ".ipa") != "" ||
+		installerVersion(rawURL, backupOrigin+mobilePath, ".ipa") != ""
 }
 
-func allowedUpdateHost(host string) bool {
-	host = strings.ToLower(strings.TrimSuffix(host, "."))
-	return host == "github.com" || host == "githubusercontent.com" || strings.HasSuffix(host, ".githubusercontent.com")
+func apkSources(rawURL string) (string, []string) {
+	sources := []string{primaryOrigin + mobilePath, backupOrigin + mobilePath, githubDownload}
+	for i, prefix := range sources {
+		if v := installerVersion(rawURL, prefix, ".apk"); v != "" {
+			return v, sources[i:]
+		}
+	}
+	return "", nil
+}
+
+// DirectAPK reports whether the installer can handle this release URL.
+func DirectAPK(rawURL string) bool {
+	v, _ := apkSources(rawURL)
+	return v != ""
 }
 
 // DownloadUpdate verifies a release APK against its SHA256SUMS before
-// saving it to dest. Bytes already stored for the same release URL are
+// saving it to dest. Bytes already stored for the same version and digest are
 // kept when the transfer fails or is cancelled, and the next call
 // continues from that offset. The request always starts at rawURL;
 // redirect targets are not stored. A response that ignores Range and
@@ -69,44 +72,79 @@ func allowedUpdateHost(host string) bool {
 // 0 when the server does not say how big the file is.
 // Errors never include the request URL, which can carry a short-lived token.
 func DownloadUpdate(ctx context.Context, rawURL, dest string, progress func(written, total int64)) error {
-	return downloadUpdate(ctx, rawURL, dest, progress, nil, allowedUpdateHost, maxUpdateBytes)
+	return downloadRelease(ctx, rawURL, dest, progress, nil)
 }
 
-func downloadUpdate(ctx context.Context, rawURL, dest string, progress func(written, total int64), client *http.Client, allow func(string) bool, maxBytes int64) error {
-	if allow == nil {
-		allow = allowedUpdateHost
+func downloadRelease(ctx context.Context, rawURL, dest string, progress func(written, total int64), transport http.RoundTripper) error {
+	v, sources := apkSources(rawURL)
+	if v == "" {
+		return errors.New("update download: refused url")
 	}
-	if client == nil {
-		client = &http.Client{}
+	asset := v + "/xiaomu-" + v + ".apk"
+	if transport == nil {
+		transport = http.DefaultTransport
 	}
-	c := &http.Client{Transport: client.Transport, Jar: client.Jar, CheckRedirect: redirectPolicy(allow)}
-	if v := cnbAPKVersion(rawURL); v != "" {
-		c.CheckRedirect = cnbRedirect
-		err := downloadFrom(ctx, rawURL, dest, progress, c, maxBytes, rawURL)
+	client := &http.Client{Transport: releaseTransport{transport}, CheckRedirect: releaseRedirect(v)}
+	var err error
+	for _, prefix := range sources {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		// Fetch each origin's own sums. Only transport failures can switch sources.
+		err = downloadFrom(ctx, prefix+asset, dest, progress, client, maxUpdateBytes, primaryOrigin+mobilePath+asset)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if !errors.Is(err, errUpdateUnavailable) {
-			return err
+			break
 		}
-		// Retry only transport/HTTP failures. Fetch GitHub's own sums
-		// and resume across origins only for the same expected digest.
-		c.CheckRedirect = redirectPolicy(allowedUpdateHost)
-		fallback := "https://github.com/arixbit/xiaomu-mobile/releases/download/v" + v + "/xiaomu-" + v + ".apk"
-		return downloadFrom(ctx, fallback, dest, progress, c, maxBytes, rawURL)
 	}
-	u, err := url.Parse(rawURL)
-	if err != nil || u.User != nil || !strings.EqualFold(u.Scheme, "https") || !allow(u.Hostname()) || !strings.HasSuffix(strings.ToLower(u.EscapedPath()), ".apk") {
-		return errors.New("update download: refused url")
-	}
-	return downloadFrom(ctx, rawURL, dest, progress, c, maxBytes, "")
+	return err
 }
 
-func cnbRedirect(req *http.Request, via []*http.Request) error {
-	if len(via) != 1 || req.URL.Scheme != "https" || req.URL.Host != "asset.cnb.cool" || req.URL.User != nil {
+// The two download domains are routers only. Reject direct responses before
+// parsing checksums or interpreting APK range and resume status codes.
+type releaseTransport struct{ http.RoundTripper }
+
+func (t releaseTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.RoundTripper.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	origin := req.URL.Scheme + "://" + req.URL.Host
+	if (origin == primaryOrigin || origin == backupOrigin) && resp.StatusCode != http.StatusFound {
+		resp.Body.Close()
+		return nil, errUpdateUnavailable
+	}
+	return resp, nil
+}
+
+// Follow only the exact release mapping and its upstream's signed CDN hop.
+func releaseRedirect(v string) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		u := req.URL
+		if len(via) > 2 || req.Response.StatusCode != http.StatusFound || u.Scheme != "https" || u.User != nil || u.Fragment != "" {
+			return http.ErrUseLastResponse
+		}
+		file := v + "/" + path.Base(via[0].URL.Path)
+		from := via[len(via)-1].URL.String()
+		switch from {
+		case primaryOrigin + mobilePath + file, backupOrigin + mobilePath + file:
+			location := req.Response.Header.Get("Location")
+			if location == cnbDownload+file || location == githubDownload+file {
+				return nil
+			}
+		case cnbDownload + file:
+			if u.Host == "asset.cnb.cool" {
+				return nil
+			}
+		case githubDownload + file:
+			if u.Host == "release-assets.githubusercontent.com" || u.Host == "objects.githubusercontent.com" {
+				return nil
+			}
+		}
 		return http.ErrUseLastResponse
 	}
-	return nil
 }
 
 func downloadFrom(ctx context.Context, rawURL, dest string, progress func(written, total int64), client *http.Client, maxBytes int64, mirrorID string) error {
@@ -117,23 +155,21 @@ func downloadFrom(ctx context.Context, rawURL, dest string, progress func(writte
 	// Resolve the checksum alongside that asset before following any redirects.
 	sums := u.JoinPath("..", "SHA256SUMS")
 	sums.RawQuery, sums.Fragment = "", ""
-	manifestCtx, cancel := context.WithCancel(ctx)
-	timer := time.AfterFunc(15*time.Second, cancel)
+	manifestCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	want, err := releaseChecksum(manifestCtx, client, sums.String(), path.Base(u.Path))
-	timer.Stop()
 	cancel()
 	if err != nil {
 		return err
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		return err
 	}
 	part := dest + ".part"
 	idPath := part + ".id"
-	id := canonicalUpdateURL(u)
-	if mirrorID != "" {
-		id = mirrorID + " " + hex.EncodeToString(want)
-	}
+	id := mirrorID + " " + hex.EncodeToString(want)
 	offset := partialOffset(part, idPath, id, maxBytes)
 	if err := os.WriteFile(idPath, []byte(id), 0o600); err != nil {
 		return err
@@ -148,18 +184,6 @@ func downloadFrom(ctx context.Context, rawURL, dest string, progress func(writte
 	os.Remove(part)
 	os.Remove(idPath)
 	return errors.New("update download: cannot resume")
-}
-
-// canonicalUpdateURL is the stable release URL. The query and fragment
-// are dropped so a short-lived token is neither stored nor treated as
-// a different file. Redirect locations are never used here.
-func canonicalUpdateURL(u *url.URL) string {
-	clone := *u
-	clone.User = nil
-	clone.RawQuery = ""
-	clone.Fragment = ""
-	clone.ForceQuery = false
-	return clone.String()
 }
 
 // partialOffset is how much of part already belongs to id. Anything
@@ -326,6 +350,10 @@ func transferUpdate(ctx context.Context, client *http.Client, rawURL, dest, part
 		return false, err
 	}
 	f = nil
+	if ctx.Err() != nil {
+		keep()
+		return false, errUpdateUnavailable
+	}
 	if err := commitDownloadedAPK(part, dest, want, progress, written, total); err != nil {
 		if !errors.Is(err, ErrUpdateChecksum) && !errors.Is(err, errNotAPK) {
 			keep()
@@ -448,18 +476,6 @@ func releaseChecksum(ctx context.Context, client *http.Client, rawURL, name stri
 		return nil, ErrUpdateChecksum
 	}
 	return sum, nil
-}
-
-func redirectPolicy(allow func(string) bool) func(*http.Request, []*http.Request) error {
-	return func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 10 {
-			return errors.New("too many redirects")
-		}
-		if !strings.EqualFold(req.URL.Scheme, "https") || req.URL.User != nil || !allow(req.URL.Hostname()) {
-			return errors.New("refused redirect")
-		}
-		return nil
-	}
 }
 
 // Transport errors (even nested errors) can contain signed redirect URLs.
