@@ -1,7 +1,10 @@
 package main
 
 import (
+	"fmt"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -241,5 +244,65 @@ func TestHomeMediaCardsDistinguishMatchingTitlesFromDifferentAccounts(t *testing
 	}
 	if first := s.home.cw[0]; first.Kind != store.HistoryKindMedia || first.MediaUser != "b" || first.SiteKey != "server" {
 		t.Fatalf("home card lost its media identity: %+v", first)
+	}
+}
+
+func TestMediaLibraryAutoLoadsNextPageWithoutButton(t *testing.T) {
+	requested := make(chan string, 4)
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requested <- r.URL.Query().Get("StartIndex")
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"Items":[{"Id":"m25","Name":"第二页影片","Type":"Movie"}],"TotalRecordCount":25}`))
+	}))
+	t.Cleanup(func() {
+		close(release)
+		srv.Close()
+	})
+
+	s := fakeShell()
+	s.tab = tabPrivate
+	m := &s.private
+	m.servers = []store.MediaServer{{ID: 1, Product: "emby", ServerName: "家庭库", Username: "demo"}}
+	m.accountID = 1
+	m.session = mediaserver.Session{
+		Product:     mediaserver.ProductEmby,
+		BaseURL:     srv.URL,
+		UserID:      "u1",
+		AccessToken: "tok",
+		ServerID:    "srv1",
+		ServerName:  "家庭库",
+	}
+	items := make([]mediaserver.Item, 24)
+	for i := range items {
+		items[i] = mediaserver.Item{ID: fmt.Sprintf("m%d", i+1), Name: fmt.Sprintf("电影 %d", i+1), Type: "Movie", Playable: true}
+	}
+	m.browse = []*mediaPage{{
+		item:  mediaserver.Item{ID: "movies", Name: "电影"},
+		items: items,
+		next:  24,
+	}}
+	t.Cleanup(m.stop)
+
+	tt := ui.NewTester(s.view, 1200, 800)
+	tt.Frame()
+	if tt.HasExactText("加载更多") {
+		t.Fatal("media browse should not show a standing 加载更多 button")
+	}
+	select {
+	case start := <-requested:
+		if start != "24" {
+			t.Fatalf("expected auto-load at StartIndex=24, got %q", start)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("short wide media grid did not auto-load the next page")
+	}
+	if !tt.HasText("正在加载更多…") {
+		t.Fatal("auto-loading media page should show a subtle loading indicator")
 	}
 }

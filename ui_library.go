@@ -31,16 +31,8 @@ type libraryState struct {
 	chartLoading [len(chartTabs)]bool
 	chartErr     [len(chartTabs)]string
 
-	scroll      *ui.ScrollState
-	lastScrollY float32
-	notice      string
-}
-
-func (l *libraryState) scrolledNearEnd(y, end float32) bool {
-	// Look for forward scrolling so a redraw at the old bottom cannot load an extra page.
-	movedForward := y > l.lastScrollY
-	l.lastScrollY = y
-	return movedForward && end > 0 && y >= end-48
+	scroll *ui.ScrollState
+	notice string
 }
 
 // loadLibrary kicks the first loads: favorites + the selected chart.
@@ -122,14 +114,6 @@ func (s *shell) libraryView() {
 				s.chartSection()
 			})
 		})
-	})
-	tab := s.library.chartTab
-	scroll := s.library.scroll
-	ui.Watch(func() float32 { return scroll.Y() }, func(y, _ float32) {
-		if s.library.scrolledNearEnd(y, scroll.MaxY()) && s.library.chartErr[tab] == "" && s.library.chartFeeds[tab].HasMore() && !s.library.chartLoading[tab] {
-			s.loadChart(tab, true)
-			s.refresh()
-		}
 	})
 }
 
@@ -228,22 +212,11 @@ func (s *shell) chartSection() {
 				}))
 			}
 		})
-		if s.library.chartFeeds[tab].HasMore() {
-			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Padding(12, 16), style.Gap(6)).Children(func() {
-				switch {
-				case s.library.chartLoading[tab]:
-					ui.Text("正在加载下一页…").Style(style.FontSize(13), style.TextColor(colMuted))
-				case s.library.chartErr[tab] != "":
-					ui.Text(s.library.chartErr[tab]).Style(style.FontSize(13), style.TextColor(colMuted))
-					ui.Button("重试").OnClick(s.action(func() {
-						s.loadChart(tab, true)
-					}))
-				default:
-					ui.Button("加载更多").OnClick(s.action(func() {
-						s.loadChart(tab, true)
-					}))
-				}
-			})
-		}
+		s.paginationFooter(
+			s.library.chartLoading[tab],
+			s.library.chartErr[tab],
+			s.library.chartFeeds[tab].HasMore(),
+			func() { s.loadChart(tab, true) },
+		)
 	}
 }

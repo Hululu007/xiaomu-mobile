@@ -360,7 +360,11 @@ func (s *shell) loadMediaPage(m *mediaState, p *mediaPage, start int) {
 			} else {
 				p.items = append(p.items, page.Items...)
 			}
-			p.next = page.Next
+			if start > 0 && page.Next <= start {
+				p.next = 0
+			} else {
+				p.next = page.Next
+			}
 		}, nil
 	})
 }
@@ -376,24 +380,27 @@ func (s *shell) mediaBrowseView(m *mediaState, p *mediaPage) {
 			default:
 				s.mediaPosterGrid(m, p)
 			}
-			ui.Column().Style(style.Padding(8, 16), style.Gap(8)).Children(func() {
-				switch {
-				case m.busy:
-					ui.Text("正在加载…").Style(style.TextColor(colMuted))
-				case m.err != "":
+			switch {
+			case len(p.items) > 0:
+				s.paginationFooter(m.busy, m.err, p.next > 0, func() {
+					s.loadMediaPage(m, p, p.next)
+				})
+			case m.busy:
+				ui.Text("正在加载…").Style(style.TextColor(colMuted), style.Padding(8, 16))
+			case m.err != "":
+				ui.Column().Style(style.Padding(8, 16), style.Gap(8)).Children(func() {
 					ui.Text(m.err).Style(style.TextColor(colAccentLt))
 					ui.Button("重试").OnClick(s.action(func() {
 						s.loadMediaPage(m, p, p.next)
 					}))
-				case len(p.items) == 0 && p.next == 0:
-					ui.Text("这里还没有内容").Style(style.TextColor(colMuted))
-				}
-				if !m.busy && m.err == "" && p.next > 0 {
-					ui.Button("加载更多").OnClick(s.action(func() {
-						s.loadMediaPage(m, p, p.next)
-					}))
-				}
-			})
+				})
+			case p.next > 0:
+				loadMoreSentinel(s.action(func() {
+					s.loadMediaPage(m, p, p.next)
+				}))
+			default:
+				ui.Text("这里还没有内容").Style(style.TextColor(colMuted), style.Padding(8, 16))
+			}
 		})
 	})
 }

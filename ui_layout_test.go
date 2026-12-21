@@ -10,6 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/arixbit/xiaomu-mobile/internal/app"
@@ -1514,16 +1515,121 @@ func TestLibraryChartTabsFillOneRowAndSwitchCharts(t *testing.T) {
 	}
 }
 
-func TestLibraryChartScrollTriggersOnlyNearEnd(t *testing.T) {
-	var state libraryState
-	if state.scrolledNearEnd(300, 500) {
-		t.Fatal("should not load more while far from the bottom")
+func TestPaginationAutoLoadsNearEndAndOnShortScreens(t *testing.T) {
+	cards := make([]hotCard, 32)
+	for i := range cards {
+		cards[i] = hotCard{Title: fmt.Sprintf("影片 %d", i+1), Meta: "电影"}
 	}
-	if !state.scrolledNearEnd(480, 500) {
-		t.Fatal("scrolling near the bottom should load the next page")
+
+	t.Run("long grid loads only when scrolled near bottom", func(t *testing.T) {
+		s := fakeShell()
+		var scroll *ui.ScrollState
+		loading, hasMore, errText := false, true, ""
+		loads := 0
+		view := func() {
+			s.changed = ui.NewSignal(struct{}{})
+			ui.Dynamic(func() {
+				s.changed.Get()
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+					pageScroll().TrackScroll(keepScroll(&scroll)).Children(func() {
+						ui.Column().Style(style.Width(style.Fill), style.Padding(0, 0, tabPageBottomPadding, 0)).Children(func() {
+							posterGrid().Children(func() {
+								for _, card := range cards {
+									posterCell(card)
+								}
+							})
+							s.paginationFooter(loading, errText, hasMore, func() {
+								loads++
+								loading = true
+							})
+						})
+					})
+				})
+			})
+		}
+		tt := ui.NewTester(view, 390, 844)
+		tt.Frame()
+		if loads != 0 {
+			t.Fatalf("long grid triggered load before scrolling: loads = %d", loads)
+		}
+		if tt.HasExactText("加载更多") {
+			t.Fatal("pagination should not show a standing 加载更多 button")
+		}
+		scroll.ScrollTo(0, scroll.MaxY())
+		tt.Frame()
+		tt.Frame()
+		if loads != 1 || !tt.HasText("正在加载更多…") {
+			t.Fatalf("scrolling near bottom did not auto-load once: loads=%d loadingText=%v", loads, tt.HasText("正在加载更多…"))
+		}
+		tt.Frame()
+		if loads != 1 {
+			t.Fatalf("redrawing while loading triggered another load: loads = %d", loads)
+		}
+		loading, errText = false, "下一页没拉到，稍后再试"
+		s.refresh()
+		tt.Frame()
+		tt.Frame()
+		if loads != 1 || !tt.HasText("重试") {
+			t.Fatalf("error state should stop auto-loading and show 重试: loads=%d retry=%v", loads, tt.HasText("重试"))
+		}
+		if err := tt.Click("重试"); err != nil {
+			t.Fatal(err)
+		}
+		if loads != 2 {
+			t.Fatalf("tapping 重试 did not retry: loads = %d", loads)
+		}
+	})
+
+	t.Run("short wide grid tops up without scrolling", func(t *testing.T) {
+		s := fakeShell()
+		var scroll *ui.ScrollState
+		loading := false
+		loads := 0
+		view := func() {
+			s.changed = ui.NewSignal(struct{}{})
+			ui.Dynamic(func() {
+				s.changed.Get()
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+					pageScroll().TrackScroll(keepScroll(&scroll)).Children(func() {
+						ui.Column().Style(style.Width(style.Fill), style.Padding(0, 0, tabPageBottomPadding, 0)).Children(func() {
+							posterGrid().Children(func() {
+								for _, card := range cards[:24] {
+									posterCell(card)
+								}
+							})
+							s.paginationFooter(loading, "", true, func() {
+								loads++
+								loading = true
+							})
+						})
+					})
+				})
+			})
+		}
+		tt := ui.NewTester(view, 1200, 800)
+		tt.Frame()
+		if loads != 1 {
+			t.Fatalf("short wide grid did not auto-load next page: loads = %d", loads)
+		}
+		if tt.HasExactText("加载更多") {
+			t.Fatal("wide grid should not show a standing 加载更多 button")
+		}
+	})
+}
+
+func TestLibraryChartHidesLoadMoreButton(t *testing.T) {
+	s := fakeShell()
+	s.tab = tabLibrary
+	cards := make([]hotCard, 24)
+	for i := range cards {
+		cards[i] = hotCard{Title: fmt.Sprintf("榜单影片 %d", i+1), Meta: "电影"}
 	}
-	if state.scrolledNearEnd(480, 500) {
-		t.Fatal("redrawing at the same offset should not load another page")
+	s.library.charts[0] = cards
+	s.library.chartFeeds[0] = douban.Feed{Kind: douban.Movie, Next: 24, Total: 48}
+	tt := ui.NewTester(s.view, 390, 844)
+	tt.Frame()
+	if tt.HasExactText("加载更多") {
+		t.Fatal("library chart should auto-load instead of showing 加载更多")
 	}
 }
 
@@ -1533,7 +1639,7 @@ func TestLibraryChartNextPageErrorKeepsCardsAndRetry(t *testing.T) {
 	s.library.chartFeeds[0] = douban.Feed{Kind: douban.Movie, Next: 24, Total: 48}
 	s.library.chartErr[0] = "下一页没拉到，稍后再试"
 	tt := ui.NewTester(s.view, 390, 844)
-	if !tt.HasText("流浪地球2") || !tt.HasText("重试") {
+	if !tt.HasText("流浪地球2") || !tt.HasText("重试") || tt.HasExactText("加载更多") {
 		t.Fatal("next-page error should keep the poster grid and show a retry action")
 	}
 }

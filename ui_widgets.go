@@ -184,6 +184,39 @@ func (s *shell) retryBlock(msg string, padV, padH float32, onRetry func()) {
 	})
 }
 
+// loadMoreAhead starts the next page before the grid reaches the bottom
+// (clearing the floating tab bar plus a short buffer) and tops up short
+// first pages on wide tablet screens without over-fetching on phones.
+const loadMoreAhead = 160
+
+func loadMoreSentinel(onLoad func()) {
+	probe := ui.Box().Style(style.Width(style.Fill), style.Height(1))
+	visible := probe.InView(ui.InViewOptions{Margin: style.Edges{Bottom: loadMoreAhead}})
+	fired := false
+	ui.Watch(func() bool { return visible.Get() }, func(in, _ bool) {
+		if in && !fired {
+			fired = true
+			onLoad()
+		}
+	})
+}
+
+func (s *shell) paginationFooter(loading bool, errText string, hasMore bool, onLoad func()) {
+	switch {
+	case loading:
+		ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Padding(12, 16)).Children(func() {
+			ui.Text("正在加载更多…").Style(style.FontSize(12), style.TextColor(colFaint))
+		})
+	case errText != "":
+		ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Padding(12, 16), style.Gap(8)).Children(func() {
+			ui.Text(errText).Style(style.FontSize(13), style.TextColor(colMuted))
+			chip("重试", false).Style(style.Padding(6, 16)).Role(ui.RoleButton).OnClick(s.action(onLoad))
+		})
+	case hasMore:
+		loadMoreSentinel(s.action(onLoad))
+	}
+}
+
 func noticeBanner(msg string, mTop, mBottom float32) {
 	if msg == "" {
 		return
