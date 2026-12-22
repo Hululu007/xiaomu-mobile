@@ -77,6 +77,7 @@ type settingsState struct {
 	liveSources       []store.LiveSource
 	importURL         string
 	importing         bool
+	localImport       *localImportState
 	importLiveURL     string
 	importingLive     bool
 	importLiveError   string
@@ -506,9 +507,13 @@ func (s *shell) configOptRow(row configRow) {
 			ui.Text("上次刷新失败："+row.LastError).Style(style.FontSize(12), style.TextColor(colAccentLt), style.MaxLines(2), style.Padding(2, 4))
 		}
 		ui.Row().Style(style.Width(style.Fill), style.Padding(2, 4, 6, 4), style.Gap(16)).Children(func() {
-			ui.Text("刷新").Style(style.FontSize(12), style.TextColor(colMuted), style.Padding(4, 2)).OnClick(s.action(func() {
-				s.refreshConfig(row.ID)
-			}))
+			if row.Local {
+				ui.Text("本地配置").Style(style.FontSize(12), style.TextColor(colMuted), style.Padding(4, 2))
+			} else {
+				ui.Text("刷新").Style(style.FontSize(12), style.TextColor(colMuted), style.Padding(4, 2)).OnClick(s.action(func() {
+					s.refreshConfig(row.ID)
+				}))
+			}
 			deleteLabel := "删除"
 			if s.settings.confirmDelete == row.ID {
 				deleteLabel = "再点一次删除"
@@ -531,12 +536,16 @@ func (s *shell) configOptRow(row configRow) {
 }
 
 func (s *shell) importSheet() {
+	if local := s.settings.localImport; local != nil {
+		s.localImportSheet(local)
+		return
+	}
 	s.urlImportSheet(urlImportSheetOpts{
 		title: "导入配置", label: "配置地址（粘贴链接）", placeholder: "https://…/config.json",
 		dst: &s.settings.importURL, busy: s.settings.importing, showScan: true,
 		errText: s.settings.notice,
 		hint:    "小幕不内置、不推荐任何配置。导入谁的配置就运行谁的代码（JS/jar 蜘蛛同理），只用你信得过的。",
-		onClose: func() { s.settings.sheet = setSheetNone }, onSubmit: s.startImport,
+		onClose: s.closeImport, onSubmit: s.startImport, onFile: s.pickLocalConfig,
 	})
 }
 
@@ -579,7 +588,7 @@ func (s *shell) startSettingsLiveImport() {
 
 func (s *shell) startImport() {
 	raw := strings.TrimSpace(s.settings.importURL)
-	if raw == "" || s.settings.importing {
+	if raw == "" || s.settings.importing || s.settings.localImport != nil {
 		return
 	}
 	s.cancelJarAuth()
@@ -591,8 +600,7 @@ func (s *shell) startImport() {
 	})
 }
 
-func (s *shell) finishImport(c *ui.Context, err error) {
-	s.settings.importing = false
+func (s *shell) reloadAfterImport(c *ui.Context) {
 	s.cancelJarAuth()
 	if s.settings.sitesFor != 0 {
 		s.loadSitesWithCtx(c, s.settings.sitesFor)
@@ -603,6 +611,11 @@ func (s *shell) finishImport(c *ui.Context, err error) {
 	}
 	s.reloadConfigsWithCtx(c)
 	s.loadContinueWatching()
+}
+
+func (s *shell) finishImport(c *ui.Context, err error) {
+	s.settings.importing = false
+	s.reloadAfterImport(c)
 	if err != nil {
 		s.settings.notice = importErrorText(err)
 		return

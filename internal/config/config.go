@@ -358,6 +358,10 @@ func readDoc(ctx context.Context, pageURL string, fetch Fetcher) (*Config, error
 	if err != nil {
 		return nil, err
 	}
+	return parseDoc(pageURL, res)
+}
+
+func parseDoc(pageURL string, res Response) (*Config, error) {
 	base := res.URL
 	if base == "" {
 		base = pageURL

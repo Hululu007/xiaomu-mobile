@@ -15,8 +15,10 @@ import (
 
 	"github.com/arixbit/xiaomu-mobile/internal/app"
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
+	"github.com/arixbit/xiaomu-mobile/internal/config"
 	"github.com/arixbit/xiaomu-mobile/internal/danmaku"
 	"github.com/arixbit/xiaomu-mobile/internal/douban"
+	"github.com/arixbit/xiaomu-mobile/internal/importer"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
 )
 
@@ -150,11 +152,47 @@ func TestImportSheetFitsAboveKeyboard(t *testing.T) {
 	s.settings.sheet = setSheetImport
 	tt := ui.NewTester(s.view, 320, 700)
 	tt.SetInsets(24, 0, 310, 0)
-	for _, label := range []string{"导入配置", "配置地址（粘贴链接）", "导入"} {
+	for _, label := range []string{"导入配置", "配置地址（粘贴链接）", "本地文件导入", "📷 扫码导入", "导入"} {
 		r, ok := tt.Find(label)
 		if !ok || r.H <= 0 || r.Y < 24 || r.Y+r.H > 390 {
 			t.Errorf("%q must be visible above the keyboard: %+v", label, r)
 		}
+	}
+}
+
+func TestLocalImportSheet(t *testing.T) {
+	s := fakeShell()
+	s.tab = tabSettings
+	s.settings.sheet = setSheetImport
+	local := &localImportState{doc: &config.Config{Line: "测试列表", Lines: make([]config.Line, 148)}}
+	s.settings.localImport = local
+	tt := ui.NewTester(s.view, 320, 640)
+	tt.SetInsets(24, 0, 16, 0)
+	if !tt.HasText("148 条线路") || !tt.HasExactText("确认导入") {
+		t.Fatal("missing local config preview")
+	}
+	if err := tt.Click("返回"); err != nil || s.settings.localImport != nil || s.settings.sheet != setSheetImport {
+		t.Fatalf("back to URL import: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	local.cancel = cancel
+	local.progress = importer.Progress{Total: 148, Added: 3, Failed: 2, Duplicate: 1}
+	s.settings.localImport = local
+	s.refresh()
+	tt.Frame()
+	if !tt.HasText("6 / 148") || !tt.HasExactText("成功 3 · 失败 2 · 重复 1") {
+		t.Fatal("missing progress")
+	}
+	s.goBack()
+	if ctx.Err() == nil {
+		t.Fatal("back must cancel the import")
+	}
+	s.settings.localImport = nil
+	s.settings.sheet = setSheetImportLive
+	tt = ui.NewTester(s.view, 320, 640)
+	if tt.HasText("本地文件导入") {
+		t.Fatal("VOD import leaked into live subscriptions")
 	}
 }
 

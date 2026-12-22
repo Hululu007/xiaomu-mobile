@@ -161,6 +161,10 @@ func importDoc(ctx context.Context, st *store.Store, rawURL, name string, fetch 
 		}
 		return results, nil
 	}
+	return saveDoc(st, doc, name, kind)
+}
+
+func saveDoc(st *store.Store, doc *config.Config, name string, kind Kind) ([]Result, error) {
 	if kind == Live {
 		if len(doc.Lives) == 0 {
 			return nil, lineError{errors.New("这个地址里没有直播频道")}

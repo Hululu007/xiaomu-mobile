@@ -98,6 +98,9 @@ func main() {
 			Content:         ui.View(sh.view),
 		})
 		sh.win.OnClosed(func() {
+			if local := sh.settings.localImport; local != nil && local.cancel != nil {
+				local.cancel()
+			}
 			if p := sh.player; p != nil {
 				sh.player = nil
 				if p.cancel != nil {
