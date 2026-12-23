@@ -77,6 +77,8 @@ type settingsState struct {
 	liveSources       []store.LiveSource
 	importURL         string
 	importing         bool
+	localImport       *localImportState
+	jarGuide          *importJarGuide
 	importLiveURL     string
 	importingLive     bool
 	importLiveError   string
@@ -113,12 +115,15 @@ type settingsState struct {
 	updateCancel   func()
 }
 
-func (s *shell) fetchConfigsWithCounts() ([]store.Config, map[int64]int, error) {
+func (s *shell) fetchConfigsWithCounts(inspect func(int64, []store.Site)) ([]store.Config, map[int64]int, error) {
 	configs, err := s.svc.Configs()
 	counts := map[int64]int{}
 	for _, cfg := range configs {
 		if sites, serr := s.svc.Sites(cfg.ID); serr == nil {
 			counts[cfg.ID] = len(sites)
+			if inspect != nil && cfg.Enabled {
+				inspect(cfg.ID, sites)
+			}
 		}
 	}
 	return configs, counts, err
@@ -128,7 +133,7 @@ func (s *shell) loadSettings() {
 	s.settings.loading = true
 	s.settings.err = ""
 	go logging.Guard("loadSettings", func() {
-		configs, counts, err := s.fetchConfigsWithCounts()
+		configs, counts, err := s.fetchConfigsWithCounts(nil)
 		liveSources, _ := s.svc.LiveSources()
 		protect, autoNext := false, true
 		size := danmakuDefaultSize
@@ -160,14 +165,27 @@ func (s *shell) loadSettings() {
 }
 
 func (s *shell) reloadConfigs() {
-	s.reloadConfigsWithCtx(nil)
+	s.reloadConfigsWithCtx(nil, nil)
 }
 
-func (s *shell) reloadConfigsWithCtx(c *ui.Context) {
+func (s *shell) reloadConfigsWithCtx(c *ui.Context, guide *importJarGuide) {
+	previous := s.settings.configs
 	go logging.Guard("reloadConfigs", func() {
-		configs, counts, err := s.fetchConfigsWithCounts()
+		var inspect func(int64, []store.Site)
+		pending := map[int64]bool{}
+		if guide != nil {
+			inspect = s.pendingJarCheck(previous, pending)
+		}
+		configs, counts, err := s.fetchConfigsWithCounts(inspect)
 		s.postUI(c, func() {
 			if err == nil {
+				if guide != nil && s.settings.jarGuide == guide {
+					if len(pending) == 0 {
+						s.settings.jarGuide = nil
+					} else {
+						guide.pending = pending
+					}
+				}
 				s.settings.configs = configRowsOf(configs)
 				s.settings.siteCounts = counts
 			}
@@ -387,6 +405,13 @@ func (s *shell) sourcesSheet() {
 		if s.settings.err != "" {
 			s.retryBlock(s.settings.err, 0, 0, s.loadSettings)
 		}
+		if g := s.settings.jarGuide; g != nil && len(g.pending) > 0 {
+			if g.open {
+				s.importJarSites(g)
+				return
+			}
+			s.importJarPrompt(g)
+		}
 		ui.Text("点播配置").Style(style.FontSize(13), style.TextColor(colMuted))
 		if len(s.settings.configs) == 0 && s.settings.err == "" {
 			ui.Text("还没导入配置，导入后就能搜了").Style(style.FontSize(14), style.TextColor(colMuted), style.Padding(8, 4))
@@ -397,6 +422,7 @@ func (s *shell) sourcesSheet() {
 		accentButton("＋ 导入配置").OnClick(s.action(func() {
 			s.cancelJarAuth()
 			s.settings.notice = ""
+			s.settings.jarGuide = nil
 			s.settings.sheet = setSheetImport
 		}))
 	})
@@ -404,6 +430,11 @@ func (s *shell) sourcesSheet() {
 
 func (s *shell) closeSourcesSheet() {
 	s.cancelJarAuth()
+	if g := s.settings.jarGuide; g != nil && g.open {
+		s.closeJarGuide()
+		return
+	}
+	s.settings.jarGuide = nil
 	s.settings.sheet = setSheetNone
 }
 
@@ -506,9 +537,13 @@ func (s *shell) configOptRow(row configRow) {
 			ui.Text("上次刷新失败："+row.LastError).Style(style.FontSize(12), style.TextColor(colAccentLt), style.MaxLines(2), style.Padding(2, 4))
 		}
 		ui.Row().Style(style.Width(style.Fill), style.Padding(2, 4, 6, 4), style.Gap(16)).Children(func() {
-			ui.Text("刷新").Style(style.FontSize(12), style.TextColor(colMuted), style.Padding(4, 2)).OnClick(s.action(func() {
-				s.refreshConfig(row.ID)
-			}))
+			if row.Local {
+				ui.Text("本地配置").Style(style.FontSize(12), style.TextColor(colMuted), style.Padding(4, 2))
+			} else {
+				ui.Text("刷新").Style(style.FontSize(12), style.TextColor(colMuted), style.Padding(4, 2)).OnClick(s.action(func() {
+					s.refreshConfig(row.ID)
+				}))
+			}
 			deleteLabel := "删除"
 			if s.settings.confirmDelete == row.ID {
 				deleteLabel = "再点一次删除"
@@ -531,12 +566,16 @@ func (s *shell) configOptRow(row configRow) {
 }
 
 func (s *shell) importSheet() {
+	if local := s.settings.localImport; local != nil {
+		s.localImportSheet(local)
+		return
+	}
 	s.urlImportSheet(urlImportSheetOpts{
 		title: "导入配置", label: "配置地址（粘贴链接）", placeholder: "https://…/config.json",
 		dst: &s.settings.importURL, busy: s.settings.importing, showScan: true,
 		errText: s.settings.notice,
 		hint:    "小幕不内置、不推荐任何配置。导入谁的配置就运行谁的代码（JS/jar 蜘蛛同理），只用你信得过的。",
-		onClose: func() { s.settings.sheet = setSheetNone }, onSubmit: s.startImport,
+		onClose: s.closeImport, onSubmit: s.startImport, onFile: s.pickLocalConfig,
 	})
 }
 
@@ -579,7 +618,7 @@ func (s *shell) startSettingsLiveImport() {
 
 func (s *shell) startImport() {
 	raw := strings.TrimSpace(s.settings.importURL)
-	if raw == "" || s.settings.importing {
+	if raw == "" || s.settings.importing || s.settings.localImport != nil {
 		return
 	}
 	s.cancelJarAuth()
@@ -591,8 +630,7 @@ func (s *shell) startImport() {
 	})
 }
 
-func (s *shell) finishImport(c *ui.Context, err error) {
-	s.settings.importing = false
+func (s *shell) reloadAfterImport(c *ui.Context) {
 	s.cancelJarAuth()
 	if s.settings.sitesFor != 0 {
 		s.loadSitesWithCtx(c, s.settings.sitesFor)
@@ -601,8 +639,13 @@ func (s *shell) finishImport(c *ui.Context, err error) {
 		s.settings.sites = nil
 		s.settings.jarTrusted = nil
 	}
-	s.reloadConfigsWithCtx(c)
+	s.reloadConfigsWithCtx(c, s.settings.jarGuide)
 	s.loadContinueWatching()
+}
+
+func (s *shell) finishImport(c *ui.Context, err error) {
+	s.settings.importing = false
+	s.reloadAfterImport(c)
 	if err != nil {
 		s.settings.notice = importErrorText(err)
 		return
@@ -663,6 +706,9 @@ func (s *shell) deleteConfig(id int64) {
 				return
 			}
 			s.settings.notice = "已删除配置（重新导入同一地址可恢复）"
+			if g := s.settings.jarGuide; g != nil {
+				delete(g.pending, id)
+			}
 			if s.settings.sitesFor == id {
 				s.settings.sitesSeq++
 				s.settings.sitesFor = 0
@@ -1177,8 +1223,16 @@ func (s *shell) sitesList(configID int64) {
 		return
 	}
 	platform := jarPlatform()
+	review := s.settings.jarGuide != nil && s.settings.jarGuide.open
+	shown := map[string]bool{}
 	for i := range s.settings.sites {
 		site := s.settings.sites[i]
+		if review {
+			if !jarCanAuthorize(site) || shown[site.Jar] {
+				continue
+			}
+			shown[site.Jar] = true
+		}
 		name := site.Name
 		if name == "" {
 			name = site.SiteKey
@@ -1245,7 +1299,9 @@ func (s *shell) sitesList(configID int64) {
 						}))
 					}
 				}
-				s.siteSwitchControl(configID, site)
+				if !review {
+					s.siteSwitchControl(configID, site)
+				}
 			})
 			if android && auth != nil && auth.configID == configID && auth.matchesSite(site) {
 				s.jarAuthCard(configID, site, auth)

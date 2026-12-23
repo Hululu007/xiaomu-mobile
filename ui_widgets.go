@@ -228,7 +228,7 @@ type urlImportSheetOpts struct {
 	title, label, placeholder, hint, errText string
 	dst                                      *string
 	busy, showScan, scanLive                 bool
-	onClose, onSubmit                        func()
+	onClose, onSubmit, onFile                func()
 }
 
 func (s *shell) urlImportSheet(o urlImportSheetOpts) {
@@ -239,7 +239,16 @@ func (s *shell) urlImportSheet(o urlImportSheetOpts) {
 		ghostButton("📋 从剪贴板粘贴").OnClick(s.action(func() {
 			s.pasteInto(o.dst)
 		}))
-		if o.showScan {
+		if o.onFile != nil {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.Basis(0)).Children(func() {
+					ghostButton("📷 扫码导入").Disabled(o.busy).OnClick(s.action(func() { s.openScan(false) }))
+				})
+				ui.Column().Style(style.Grow(1), style.Basis(0)).Children(func() {
+					ghostButton("本地文件导入").Disabled(o.busy).OnClick(s.action(o.onFile))
+				})
+			})
+		} else if o.showScan {
 			ghostButton("📷 扫码导入").OnClick(s.action(func() {
 				s.openScan(o.scanLive)
 			}))

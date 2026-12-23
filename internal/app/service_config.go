@@ -2,7 +2,10 @@ package app
 
 import (
 	"context"
+	"errors"
+	"strings"
 
+	"github.com/arixbit/xiaomu-mobile/internal/config"
 	"github.com/arixbit/xiaomu-mobile/internal/importer"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
 )
@@ -58,6 +61,13 @@ func (s *Service) ImportConfig(ctx context.Context, rawURL string, setCurrent bo
 	})
 }
 
+func (s *Service) ImportLocalConfig(ctx context.Context, doc *config.Config, progress func(importer.Progress)) (importer.Progress, error) {
+	if s.store == nil {
+		return importer.Progress{}, ErrNoStore
+	}
+	return importer.ImportLocal(ctx, s.store, doc, s.fetch, progress)
+}
+
 // RefreshConfig re-fetches one config's address, reconciling its
 // site snapshot in place. A fetch failure is recorded on the config
 // row (last_error) by the importer and also returned.
@@ -71,6 +81,9 @@ func (s *Service) RefreshConfig(ctx context.Context, id int64) error {
 	}
 	for _, cfg := range configs {
 		if cfg.ID == id {
+			if strings.HasPrefix(cfg.URL, config.LocalPrefix) {
+				return errors.New("本地配置请重新选择文件导入")
+			}
 			_, err := importer.Import(ctx, s.store, cfg.URL, importer.Options{Kind: importer.VOD, Fetch: s.fetch})
 			return err
 		}

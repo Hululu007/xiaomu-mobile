@@ -15,8 +15,10 @@ import (
 
 	"github.com/arixbit/xiaomu-mobile/internal/app"
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
+	"github.com/arixbit/xiaomu-mobile/internal/config"
 	"github.com/arixbit/xiaomu-mobile/internal/danmaku"
 	"github.com/arixbit/xiaomu-mobile/internal/douban"
+	"github.com/arixbit/xiaomu-mobile/internal/importer"
 	"github.com/arixbit/xiaomu-mobile/internal/store"
 )
 
@@ -150,11 +152,47 @@ func TestImportSheetFitsAboveKeyboard(t *testing.T) {
 	s.settings.sheet = setSheetImport
 	tt := ui.NewTester(s.view, 320, 700)
 	tt.SetInsets(24, 0, 310, 0)
-	for _, label := range []string{"导入配置", "配置地址（粘贴链接）", "导入"} {
+	for _, label := range []string{"导入配置", "配置地址（粘贴链接）", "本地文件导入", "📷 扫码导入", "导入"} {
 		r, ok := tt.Find(label)
 		if !ok || r.H <= 0 || r.Y < 24 || r.Y+r.H > 390 {
 			t.Errorf("%q must be visible above the keyboard: %+v", label, r)
 		}
+	}
+}
+
+func TestLocalImportSheet(t *testing.T) {
+	s := fakeShell()
+	s.tab = tabSettings
+	s.settings.sheet = setSheetImport
+	local := &localImportState{doc: &config.Config{Line: "测试列表", Lines: make([]config.Line, 148)}}
+	s.settings.localImport = local
+	tt := ui.NewTester(s.view, 320, 640)
+	tt.SetInsets(24, 0, 16, 0)
+	if !tt.HasText("148 条线路") || !tt.HasExactText("确认导入") {
+		t.Fatal("missing local config preview")
+	}
+	if err := tt.Click("返回"); err != nil || s.settings.localImport != nil || s.settings.sheet != setSheetImport {
+		t.Fatalf("back to URL import: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	local.cancel = cancel
+	local.progress = importer.Progress{Total: 148, Added: 3, Failed: 2, Duplicate: 1}
+	s.settings.localImport = local
+	s.refresh()
+	tt.Frame()
+	if !tt.HasText("6 / 148") || !tt.HasExactText("成功 3 · 失败 2 · 重复 1") {
+		t.Fatal("missing progress")
+	}
+	s.goBack()
+	if ctx.Err() == nil {
+		t.Fatal("back must cancel the import")
+	}
+	s.settings.localImport = nil
+	s.settings.sheet = setSheetImportLive
+	tt = ui.NewTester(s.view, 320, 640)
+	if tt.HasText("本地文件导入") {
+		t.Fatal("VOD import leaked into live subscriptions")
 	}
 }
 
@@ -939,11 +977,14 @@ func TestLandscapeDrawersSplitPictureAndRestoreFullscreen(t *testing.T) {
 
 func TestPlayerKeepsEpisodeAndProgressAcrossFullscreen(t *testing.T) {
 	s := fakeShell()
-	p := &playerState{title: "示例影片", epIdx: 1, seekPos: 90}
+	p := &playerState{title: "示例影片", epIdx: 1, seekPos: 90, rate: 1}
 	p.vp.Position = 90 * time.Second
 	p.vp.Duration = 5 * time.Minute
 	s.player = p
 	tt := ui.NewTester(s.view, 390, 700)
+	if err := tt.Click("倍速"); err != nil || p.rate != 1.25 {
+		t.Fatalf("portrait speed tap failed: err=%v rate=%v", err, p.rate)
+	}
 	for _, step := range []struct {
 		label      string
 		fullscreen bool
@@ -954,9 +995,56 @@ func TestPlayerKeepsEpisodeAndProgressAcrossFullscreen(t *testing.T) {
 		if err := tt.Click(step.label); err != nil {
 			t.Fatal(err)
 		}
-		if s.player != p || p.fullscreen != step.fullscreen || p.epIdx != 1 || p.seekPos != 90 || p.vp.Position != 90*time.Second {
-			t.Fatalf("%s changed the playback session, episode or progress", step.label)
+		if s.player != p || p.fullscreen != step.fullscreen || p.epIdx != 1 || p.seekPos != 90 || p.vp.Position != 90*time.Second || p.rate != 1.25 {
+			t.Fatalf("%s changed the playback session, episode, progress or rate", step.label)
 		}
+	}
+}
+
+func TestPortraitPlayerSpeedCycleAndNarrowLayout(t *testing.T) {
+	s := fakeShell()
+	p := &playerState{title: "示例影片", rate: 1}
+	p.seekPos = (1*time.Hour + 23*time.Minute + 45*time.Second).Seconds()
+	p.vp.Duration = 2*time.Hour + 34*time.Minute + 56*time.Second
+	s.player = p
+
+	tt := ui.NewTester(s.view, 320, 700)
+	tt.SetInsets(48, 8, 34, 8)
+	var baseSeek, baseDm, baseRate, baseFS ui.Rect
+	for i, want := range []float64{1, 1.25, 1.5, 2, 0.5, 0.75, 1} {
+		if p.rate != want || p.panel != panelNone || !tt.HasExactText(playerRateText(want)) {
+			t.Fatalf("step %d: rate=%v panel=%d texts=%v", i, p.rate, p.panel, tt.Texts())
+		}
+		play, ok1 := tt.Find("播放")
+		seek, ok2 := tt.Find("播放进度")
+		clock, ok3 := tt.Find("1:23:45/2:34:56")
+		dm, ok4 := tt.Find("弹幕")
+		rate, ok5 := tt.Find("倍速")
+		fs, ok6 := tt.Find("全屏")
+		if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 {
+			t.Fatalf("step %d: missing portrait controls", i)
+		}
+		if play.X < 8 || fs.X+fs.W > 312 || play.X+play.W > seek.X || seek.X+seek.W > clock.X || clock.X+clock.W > dm.X || dm.X+dm.W > rate.X || rate.X+rate.W > fs.X || rate.H > 36 || seek.W < 40 {
+			t.Fatalf("step %d: bad narrow layout: play=%+v seek=%+v clock=%+v dm=%+v rate=%+v fs=%+v", i, play, seek, clock, dm, rate, fs)
+		}
+		if i == 0 {
+			baseSeek, baseDm, baseRate, baseFS = seek, dm, rate, fs
+		} else if seek != baseSeek || dm != baseDm || rate != baseRate || fs != baseFS {
+			t.Fatalf("step %d: layout shifted at %s: seek=%+v dm=%+v rate=%+v fs=%+v", i, playerRateText(want), seek, dm, rate, fs)
+		}
+		if i < 6 {
+			if err := tt.Click("倍速"); err != nil {
+				t.Fatalf("step %d: click 倍速: %v", i, err)
+			}
+		}
+	}
+	dragY := baseSeek.Y + baseSeek.H/2
+	tt.FingerDown(ui.Point{X: baseSeek.X + 8, Y: dragY})
+	tt.FingerMove(ui.Point{X: baseSeek.X + baseSeek.W - 8, Y: dragY})
+	dragged := p.seekValue.Peek()
+	tt.FingerUp(ui.Point{X: baseSeek.X + baseSeek.W - 8, Y: dragY})
+	if dragged <= p.seekPos {
+		t.Fatalf("seek drag did not advance preview: dragged=%v initial=%v", dragged, p.seekPos)
 	}
 }
 
@@ -1122,6 +1210,9 @@ func TestLivePlayerControlsInPortraitAndFullscreen(t *testing.T) {
 			if tt.HasText(label) {
 				t.Errorf("live player unexpectedly shows %q", label)
 			}
+		}
+		if _, ok := tt.Find("倍速"); ok {
+			t.Errorf("live player unexpectedly shows 倍速 (fullscreen=%v)", mode.fullscreen)
 		}
 	}
 }

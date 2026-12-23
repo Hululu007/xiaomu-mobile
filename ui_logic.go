@@ -15,6 +15,7 @@ import (
 
 	"github.com/arixbit/xiaomu-mobile/internal/app"
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
+	"github.com/arixbit/xiaomu-mobile/internal/config"
 	"github.com/arixbit/xiaomu-mobile/internal/danmaku"
 	"github.com/arixbit/xiaomu-mobile/internal/douban"
 	"github.com/arixbit/xiaomu-mobile/internal/iptv"
@@ -433,6 +434,7 @@ func liveChannelCount(groups []liveGroupVM) int {
 
 // configRow is one 源管理 line: name, current mark, last failure.
 type configRow struct {
+	Local     bool
 	ID        int64
 	Name      string
 	IsCurrent bool
@@ -446,7 +448,7 @@ func configRowsOf(configs []store.Config) []configRow {
 		if name == "" {
 			name = "未命名配置"
 		}
-		rows = append(rows, configRow{ID: cfg.ID, Name: name, IsCurrent: cfg.IsCurrent, LastError: cfg.LastError})
+		rows = append(rows, configRow{Local: strings.HasPrefix(cfg.URL, config.LocalPrefix), ID: cfg.ID, Name: name, IsCurrent: cfg.IsCurrent, LastError: cfg.LastError})
 	}
 	return rows
 }
