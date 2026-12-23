@@ -26,6 +26,7 @@ type Comment struct {
 	Mode  int
 	Color uint32
 	Text  string
+	Likes int
 }
 
 // Parse accepts Dandanplay JSON or the standard Bilibili XML format.
