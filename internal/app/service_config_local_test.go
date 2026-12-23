@@ -174,3 +174,41 @@ func TestLocalImportCancelKeepsCommitted(t *testing.T) {
 		t.Fatalf("committed = %+v, %v", rows, err)
 	}
 }
+
+func TestLocalImportPrefersDirectSearch(t *testing.T) {
+	const jar = `{"sites":[{"key":"jar","type":3,"api":"csp_Test","jar":"https://example.com/test.jar"},{"key":"off","type":1,"api":"https://example.com/off","searchable":false},{"key":"bad","type":1,"api":""}]}`
+	const script = `{"sites":[{"key":"rules","type":3,"api":"csp_XBPQ","ext":"https://example.com/rules.json"}]}`
+	for _, tc := range []struct {
+		name string
+		docs []string
+		want int
+	}{
+		{"all jar", []string{jar, jar}, 0},
+		{"non jar fallback", []string{jar, script}, 1},
+		{"first searchable CMS", []string{jar, script, twoSiteConfig, twoSiteConfig}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, svc := newTestService(t)
+			root := &config.Config{}
+			docs := map[string]string{}
+			for i, body := range tc.docs {
+				u := fmt.Sprintf("https://example.com/%d", i)
+				root.Lines = append(root.Lines, config.Line{URL: u})
+				docs[u] = body
+			}
+			svc.fetch = func(_ context.Context, u string) (config.Response, error) {
+				if _, ok := docs[u]; !ok {
+					t.Error("unexpected network request")
+				}
+				return config.Response{Status: 200, Body: []byte(docs[u])}, nil
+			}
+			if _, err := svc.ImportLocalConfig(t.Context(), root, nil); err != nil {
+				t.Fatal(err)
+			}
+			c, err := svc.CurrentConfig()
+			if err != nil || c.URL != root.Lines[tc.want].URL {
+				t.Fatalf("current = %q, %v; want index %d", c.URL, err, tc.want)
+			}
+		})
+	}
+}

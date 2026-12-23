@@ -78,6 +78,7 @@ type settingsState struct {
 	importURL         string
 	importing         bool
 	localImport       *localImportState
+	jarGuide          *importJarGuide
 	importLiveURL     string
 	importingLive     bool
 	importLiveError   string
@@ -114,12 +115,15 @@ type settingsState struct {
 	updateCancel   func()
 }
 
-func (s *shell) fetchConfigsWithCounts() ([]store.Config, map[int64]int, error) {
+func (s *shell) fetchConfigsWithCounts(inspect func(int64, []store.Site)) ([]store.Config, map[int64]int, error) {
 	configs, err := s.svc.Configs()
 	counts := map[int64]int{}
 	for _, cfg := range configs {
 		if sites, serr := s.svc.Sites(cfg.ID); serr == nil {
 			counts[cfg.ID] = len(sites)
+			if inspect != nil && cfg.Enabled {
+				inspect(cfg.ID, sites)
+			}
 		}
 	}
 	return configs, counts, err
@@ -129,7 +133,7 @@ func (s *shell) loadSettings() {
 	s.settings.loading = true
 	s.settings.err = ""
 	go logging.Guard("loadSettings", func() {
-		configs, counts, err := s.fetchConfigsWithCounts()
+		configs, counts, err := s.fetchConfigsWithCounts(nil)
 		liveSources, _ := s.svc.LiveSources()
 		protect, autoNext := false, true
 		size := danmakuDefaultSize
@@ -161,14 +165,27 @@ func (s *shell) loadSettings() {
 }
 
 func (s *shell) reloadConfigs() {
-	s.reloadConfigsWithCtx(nil)
+	s.reloadConfigsWithCtx(nil, nil)
 }
 
-func (s *shell) reloadConfigsWithCtx(c *ui.Context) {
+func (s *shell) reloadConfigsWithCtx(c *ui.Context, guide *importJarGuide) {
+	previous := s.settings.configs
 	go logging.Guard("reloadConfigs", func() {
-		configs, counts, err := s.fetchConfigsWithCounts()
+		var inspect func(int64, []store.Site)
+		pending := map[int64]bool{}
+		if guide != nil {
+			inspect = s.pendingJarCheck(previous, pending)
+		}
+		configs, counts, err := s.fetchConfigsWithCounts(inspect)
 		s.postUI(c, func() {
 			if err == nil {
+				if guide != nil && s.settings.jarGuide == guide {
+					if len(pending) == 0 {
+						s.settings.jarGuide = nil
+					} else {
+						guide.pending = pending
+					}
+				}
 				s.settings.configs = configRowsOf(configs)
 				s.settings.siteCounts = counts
 			}
@@ -388,6 +405,13 @@ func (s *shell) sourcesSheet() {
 		if s.settings.err != "" {
 			s.retryBlock(s.settings.err, 0, 0, s.loadSettings)
 		}
+		if g := s.settings.jarGuide; g != nil && len(g.pending) > 0 {
+			if g.open {
+				s.importJarSites(g)
+				return
+			}
+			s.importJarPrompt(g)
+		}
 		ui.Text("点播配置").Style(style.FontSize(13), style.TextColor(colMuted))
 		if len(s.settings.configs) == 0 && s.settings.err == "" {
 			ui.Text("还没导入配置，导入后就能搜了").Style(style.FontSize(14), style.TextColor(colMuted), style.Padding(8, 4))
@@ -398,6 +422,7 @@ func (s *shell) sourcesSheet() {
 		accentButton("＋ 导入配置").OnClick(s.action(func() {
 			s.cancelJarAuth()
 			s.settings.notice = ""
+			s.settings.jarGuide = nil
 			s.settings.sheet = setSheetImport
 		}))
 	})
@@ -405,6 +430,11 @@ func (s *shell) sourcesSheet() {
 
 func (s *shell) closeSourcesSheet() {
 	s.cancelJarAuth()
+	if g := s.settings.jarGuide; g != nil && g.open {
+		s.closeJarGuide()
+		return
+	}
+	s.settings.jarGuide = nil
 	s.settings.sheet = setSheetNone
 }
 
@@ -609,7 +639,7 @@ func (s *shell) reloadAfterImport(c *ui.Context) {
 		s.settings.sites = nil
 		s.settings.jarTrusted = nil
 	}
-	s.reloadConfigsWithCtx(c)
+	s.reloadConfigsWithCtx(c, s.settings.jarGuide)
 	s.loadContinueWatching()
 }
 
@@ -676,6 +706,9 @@ func (s *shell) deleteConfig(id int64) {
 				return
 			}
 			s.settings.notice = "已删除配置（重新导入同一地址可恢复）"
+			if g := s.settings.jarGuide; g != nil {
+				delete(g.pending, id)
+			}
 			if s.settings.sitesFor == id {
 				s.settings.sitesSeq++
 				s.settings.sitesFor = 0
@@ -1190,8 +1223,16 @@ func (s *shell) sitesList(configID int64) {
 		return
 	}
 	platform := jarPlatform()
+	review := s.settings.jarGuide != nil && s.settings.jarGuide.open
+	shown := map[string]bool{}
 	for i := range s.settings.sites {
 		site := s.settings.sites[i]
+		if review {
+			if !jarCanAuthorize(site) || shown[site.Jar] {
+				continue
+			}
+			shown[site.Jar] = true
+		}
 		name := site.Name
 		if name == "" {
 			name = site.SiteKey
@@ -1258,7 +1299,9 @@ func (s *shell) sitesList(configID int64) {
 						}))
 					}
 				}
-				s.siteSwitchControl(configID, site)
+				if !review {
+					s.siteSwitchControl(configID, site)
+				}
 			})
 			if android && auth != nil && auth.configID == configID && auth.matchesSite(site) {
 				s.jarAuthCard(configID, site, auth)

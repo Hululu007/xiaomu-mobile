@@ -1211,3 +1211,95 @@ func TestPlayerStartupFailureClosesOpenedAndKeepsSystemFallbackSession(t *testin
 		}
 	}
 }
+
+func TestLocalImportJarGuide(t *testing.T) {
+	st, err := store.OpenWithSecrets(filepath.Join(t.TempDir(), "test.db"), secrets.NewMemory())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	const ref = "https://example.com/test.jar"
+	var prepares, trusts atomic.Int32
+	stubJarHooks(t, "android", func(_ *app.Service, r string) bool { return r != ref },
+		func(_ *app.Service, _ context.Context, r string) (string, error) {
+			prepares.Add(1)
+			return strings.Repeat("a", 64), nil
+		},
+		func(_ *app.Service, _, _ string) error { trusts.Add(1); return nil })
+	s := fakeShell()
+	s.serversRead = true
+	s.svc = app.NewService(&app.App{Store: st, Dir: t.TempDir()})
+	s.settings.configs = nil
+	s.tab = tabSettings
+	s.settings.sheet = setSheetSources
+	s.settings.jarGuide = &importJarGuide{}
+	jar := store.Site{SiteKey: "test", Name: "插件站", Kind: string(config.KindCSP), API: "csp_Test", Jar: ref, Enabled: true}
+	other := jar
+	other.SiteKey, other.Name = "also", "同包站"
+	direct := store.Site{SiteKey: "cms", Name: "直连站", Kind: string(config.KindJSON), API: "https://example.com/api", Enabled: true}
+	id, err := st.ImportConfig(store.Config{Name: "插件配置", URL: "https://example.com/j", Enabled: true}, []store.Site{jar, other, direct})
+	if err != nil {
+		t.Fatal(err)
+	}
+	active, err := st.ImportConfig(store.Config{Name: "直连配置", URL: "https://example.com/c", Enabled: true}, []store.Site{direct})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = st.SetCurrentConfig(active); err != nil {
+		t.Fatal(err)
+	}
+	var c *ui.Context
+	tt := ui.NewTester(func() { c = ui.Current(); s.view() }, 320, 700)
+	s.reloadConfigsWithCtx(c, s.settings.jarGuide)
+	waitUI(t, tt, func() bool { return len(s.settings.configs) == 2 })
+	if err := tt.Click("前往授权"); err != nil {
+		t.Fatal(err)
+	}
+	waitUI(t, tt, func() bool { return !s.settings.sitesLoading })
+	if s.settings.sitesFor != id || !tt.HasText("插件站") || tt.HasText("同包站") || tt.HasText("直连站") || tt.HasText("直连配置") || prepares.Load() != 0 || trusts.Load() != 0 {
+		t.Fatal("guide must only list the pending plugin once, without preparing or trusting it")
+	}
+	if err := tt.Click("授权"); err != nil {
+		t.Fatal(err)
+	}
+	waitUI(t, tt, func() bool { return tt.HasText("同意并信任") })
+	if prepares.Load() != 1 || trusts.Load() != 0 {
+		t.Fatal("trust must require confirmation")
+	}
+	s.goBack()
+	if s.settings.jarAuth != nil || s.settings.sheet != setSheetSources || s.settings.jarGuide != nil {
+		t.Fatal("back should cancel review")
+	}
+	current, err := st.CurrentConfig()
+	if err != nil || current.ID != active {
+		t.Fatalf("guide changed current config: %v", err)
+	}
+	s.settings.jarGuide = &importJarGuide{pending: map[int64]bool{id: true}}
+	s.refresh()
+	tt.Frame()
+	if err := tt.Click("暂不授权"); err != nil || s.settings.jarGuide != nil || trusts.Load() != 0 {
+		t.Fatalf("dismiss: %v", err)
+	}
+}
+
+func TestPendingJarOnlyNewEnabledSites(t *testing.T) {
+	const ref = "https://example.com/test.jar"
+	var checks int
+	stubJarHooks(t, "android", func(_ *app.Service, r string) bool { checks++; return r == ref }, nil, nil)
+	s := fakeShell()
+	pending := map[int64]bool{}
+	check := s.pendingJarCheck([]configRow{{ID: 1}}, pending)
+	site := store.Site{Kind: string(config.KindCSP), Enabled: true, Jar: ref}
+	check(2, []store.Site{site, site})
+	site.Jar = "https://example.com/untrusted.jar"
+	check(1, []store.Site{site})
+	site.Enabled = false
+	check(3, []store.Site{site})
+	site.Enabled, site.Missing = true, true
+	check(4, []store.Site{site})
+	site.Missing, site.Jar = false, ""
+	check(5, []store.Site{site})
+	if len(pending) != 0 || checks != 1 {
+		t.Fatalf("pending=%v checks=%d", pending, checks)
+	}
+}

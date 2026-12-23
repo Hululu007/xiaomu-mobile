@@ -17,6 +17,26 @@ type Progress struct {
 
 func (p Progress) Done() int { return p.Added + p.Failed + p.Duplicate }
 
+// Prefer direct CMS search over script-based sites. The presence of a
+// spider on the config alone says nothing about how individual sites run.
+func searchPriority(sites []config.Site) int {
+	priority := 0
+	for _, site := range sites {
+		if site.Kind.Unsupported() || !site.SearchEnabled() || site.API == "" {
+			continue
+		}
+		if site.Kind == config.KindJSON || site.Kind == config.KindXML {
+			u, err := url.Parse(site.API)
+			if err == nil && u.Hostname() != "" && (u.Scheme == "http" || u.Scheme == "https") {
+				return 2
+			}
+			continue
+		}
+		priority = 1
+	}
+	return priority
+}
+
 // ImportLocal only adds new configs. Fetch up to four documents ahead, but
 // commit in file order so slow lines don't change which config becomes current.
 func ImportLocal(ctx context.Context, st *store.Store, root *config.Config, fetch config.Fetcher, progress func(Progress)) (Progress, error) {
@@ -26,10 +46,11 @@ func ImportLocal(ctx context.Context, st *store.Store, root *config.Config, fetc
 		return p, err
 	}
 	saved := make(map[string]bool)
-	current := false
+	keepCurrent := false
+	best := -1
 	for _, c := range configs {
 		saved[c.URL] = true
-		current = current || c.IsCurrent
+		keepCurrent = keepCurrent || c.IsCurrent
 	}
 	if fetch == nil {
 		fetch = config.HTTPFetcher(nil)
@@ -120,11 +141,14 @@ func ImportLocal(ctx context.Context, st *store.Store, root *config.Config, fetc
 			}
 			saved[doc.URL] = true
 			p.Added++
-			if !current {
-				if err := st.SetCurrentConfig(results[0].ConfigID); err != nil {
-					return p, err
+			// Keep the best committed fallback even when the user stops early.
+			if !keepCurrent && best < 2 {
+				if priority := searchPriority(doc.Sites); priority > best {
+					if err := st.SetCurrentConfig(results[0].ConfigID); err != nil {
+						return p, err
+					}
+					best = priority
 				}
-				current = true
 			}
 		}
 		report()

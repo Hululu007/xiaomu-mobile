@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -12,6 +13,7 @@ import (
 	"github.com/arixbit/xiaomu-mobile/internal/config"
 	"github.com/arixbit/xiaomu-mobile/internal/importer"
 	"github.com/arixbit/xiaomu-mobile/internal/logging"
+	"github.com/arixbit/xiaomu-mobile/internal/store"
 )
 
 type localImportState struct {
@@ -117,6 +119,9 @@ func (s *shell) startLocalImport(local *localImportState) {
 			s.update(func() {
 				s.settings.localImport = nil
 				s.settings.sheet = setSheetSources
+				if p.Added > 0 && jarPlatform() == "android" {
+					s.settings.jarGuide = &importJarGuide{}
+				}
 				s.reloadAfterImport(nil)
 				s.settings.notice = localImportResult(p, err)
 			})
@@ -141,4 +146,85 @@ func localImportResult(p importer.Progress, err error) string {
 	default:
 		return counts
 	}
+}
+
+// Only inspect newly imported sites during the existing background count pass.
+// Opening the guide does not download a JAR or change the active config.
+type importJarGuide struct {
+	pending map[int64]bool
+	open    bool
+}
+
+func jarCanAuthorize(site store.Site) bool {
+	return isJarSite(site) && site.Enabled && !site.Missing && strings.TrimSpace(site.Jar) != ""
+}
+
+func (s *shell) pendingJarCheck(previous []configRow, pending map[int64]bool) func(int64, []store.Site) {
+	existing := make(map[int64]bool, len(previous))
+	for _, row := range previous {
+		existing[row.ID] = true
+	}
+	trusted := map[string]bool{}
+	return func(id int64, sites []store.Site) {
+		if existing[id] {
+			return
+		}
+		for _, site := range sites {
+			if !jarCanAuthorize(site) {
+				continue
+			}
+			if _, ok := trusted[site.Jar]; !ok {
+				trusted[site.Jar] = jarTrustedCheck(s.svc, site.Jar)
+			}
+			if !trusted[site.Jar] {
+				pending[id] = true
+				return
+			}
+		}
+	}
+}
+
+func (s *shell) importJarPrompt(g *importJarGuide) {
+	ui.Text("部分影视源需要第三方 JAR 插件。可稍后授权，其他站点不受影响。").Style(style.FontSize(13), style.TextColor(colText))
+	ui.Row().Style(style.Gap(12)).Children(func() {
+		chip("前往授权", true).Role(ui.RoleButton).OnClick(s.action(func() {
+			g.open = true
+			for _, row := range s.settings.configs {
+				if g.pending[row.ID] {
+					s.settings.sitesFor = row.ID
+					s.loadSitesWithCtx(ui.Current(), row.ID)
+					break
+				}
+			}
+		}))
+		chip("暂不授权", false).Role(ui.RoleButton).OnClick(s.action(func() { s.settings.jarGuide = nil }))
+	})
+}
+
+func (s *shell) importJarSites(g *importJarGuide) {
+	chip("返回全部配置", false).Role(ui.RoleButton).OnClick(s.action(s.closeJarGuide))
+	fieldLabel("按配置查看插件。同一插件只需授权一次，请先核对来源。")
+	for _, row := range s.settings.configs {
+		if !g.pending[row.ID] {
+			continue
+		}
+		open := s.settings.sitesFor == row.ID
+		label := "展开 ›"
+		if open {
+			label = "收起 ⌄"
+		}
+		optRow(row.Name, label, false).OnClick(s.action(func() {
+			s.toggleSitesWithCtx(ui.Current(), row.ID)
+		}))
+		if open {
+			s.sitesList(row.ID)
+		}
+	}
+}
+
+func (s *shell) closeJarGuide() {
+	if id := s.settings.sitesFor; id != 0 {
+		s.toggleSites(id)
+	}
+	s.settings.jarGuide = nil
 }
