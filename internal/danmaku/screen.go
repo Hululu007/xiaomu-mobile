@@ -3,6 +3,7 @@ package danmaku
 import (
 	"math"
 	"slices"
+	"strconv"
 	"time"
 )
 
@@ -185,6 +186,9 @@ func (s *Screen) schedule(comment Comment, measure func(string) float32) {
 			}
 		}
 		if textWidth < 0 {
+			if comment.Likes > 0 {
+				comment.Text += " ♡ " + strconv.Itoa(comment.Likes)
+			}
 			textWidth = measure(comment.Text)
 			if textWidth <= 0 || math.IsNaN(float64(textWidth)) || math.IsInf(float64(textWidth), 0) {
 				return

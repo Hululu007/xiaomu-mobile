@@ -50,6 +50,24 @@ func TestScreenUsesMediaTimeForPauseSeekAndResize(t *testing.T) {
 	}
 }
 
+func TestScreenMeasuresLikesAfterFiltering(t *testing.T) {
+	comments := []Comment{
+		{Mode: 1, Text: "精彩", Likes: 12},
+		{Mode: 1, Text: "精彩", Likes: 1041},
+		{Mode: 5, Text: "普通弹幕"},
+	}
+	var screen Screen
+	screen.Reset(Filter(comments, FilterOptions{MergeRepeat: true, Blocked: []string{"1041"}}))
+	measure := func(text string) float32 { return float32(len(text)) }
+	const want = "精彩 ×2 ♡ 1041"
+	for _, at := range []time.Duration{0, time.Second, 0} {
+		frame := screen.Frame(at, 800, 400, 20, 1, measure)
+		if len(frame) != 2 || frame[0].Text != want || frame[0].Width != measure(want) || frame[1].Text != "普通弹幕" {
+			t.Fatalf("frame at %v = %+v", at, frame)
+		}
+	}
+}
+
 func TestScreenAvoidsOverlappingAndCatchUp(t *testing.T) {
 	var screen Screen
 	screen.Reset([]Comment{

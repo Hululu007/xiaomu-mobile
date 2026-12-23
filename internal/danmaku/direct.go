@@ -826,6 +826,14 @@ func (p *directProvider) iqiyiComments(ctx context.Context, tvid string) ([]Comm
 	})
 }
 
+func parseLikes(raw string) int {
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
 func parseIqiyiBulletXML(data []byte) ([]Comment, error) {
 	decoder := xml.NewDecoder(bytes.NewReader(data))
 	var out []Comment
@@ -844,6 +852,7 @@ func parseIqiyiBulletXML(data []byte) ([]Comment, error) {
 		var item struct {
 			Content  string `xml:"content"`
 			ShowTime string `xml:"showTime"`
+			Likes    string `xml:"likeCount"`
 			Color    string `xml:"color"`
 			Position int    `xml:"position"`
 		}
@@ -860,6 +869,7 @@ func parseIqiyiBulletXML(data []byte) ([]Comment, error) {
 			Mode:  posToMode(item.Position, 1, 2),
 			Color: parseHexColor(item.Color, 0xffffff),
 			Text:  text,
+			Likes: parseLikes(item.Likes),
 		})
 	}
 	return out, nil
@@ -939,6 +949,7 @@ func (p *directProvider) mangoComments(ctx context.Context, cid, vid string) ([]
 					Content    string          `json:"content"`
 					V2Position int             `json:"v2_position"`
 					V2Color    json.RawMessage `json:"v2_color"`
+					Likes      flexString      `json:"up"`
 				} `json:"items"`
 			} `json:"data"`
 		}
@@ -956,6 +967,7 @@ func (p *directProvider) mangoComments(ctx context.Context, cid, vid string) ([]
 				Mode:  posToMode(item.V2Position, 1, 2),
 				Color: parseMangoColor(item.V2Color),
 				Text:  text,
+				Likes: parseLikes(string(item.Likes)),
 			})
 		}
 		return out, nil

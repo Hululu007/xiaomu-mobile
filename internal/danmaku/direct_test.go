@@ -44,7 +44,7 @@ func TestDirectEpisodeIDParsing(t *testing.T) {
 func TestDirectProviderSearchAndCommentsOffline(t *testing.T) {
 	var iqiyiCompressed bytes.Buffer
 	zw := zlib.NewWriter(&iqiyiCompressed)
-	io.WriteString(zw, `<?xml version="1.0" encoding="UTF-8"?><danmu><data><entry><list><bulletInfo><content>爱奇艺弹幕</content><showTime>12.5</showTime><color>00FF00</color><position>1</position></bulletInfo></list></entry></data></danmu>`)
+	io.WriteString(zw, `<?xml version="1.0" encoding="UTF-8"?><danmu><data><entry><list><bulletInfo><content>爱奇艺弹幕</content><showTime>12.5</showTime><color>00FF00</color><position>1</position><likeCount>1041</likeCount></bulletInfo></list></entry></data></danmu>`)
 	zw.Close()
 
 	var biliCompressed bytes.Buffer
@@ -148,7 +148,7 @@ func TestDirectProviderSearchAndCommentsOffline(t *testing.T) {
 		case "/getctlbarrage":
 			io.WriteString(w, `{"data":{"cdn_list":"example.invalid","cdn_version":"bullet/v1"}}`)
 		case "/bullet/v1/0.json":
-			io.WriteString(w, `{"data":{"items":[{"time":2000,"content":"芒果弹幕","v2_position":2,"v2_color":{"color_left":{"r":10,"g":20,"b":30}}}]}}`)
+			io.WriteString(w, `{"data":{"items":[{"time":2000,"content":"芒果弹幕","up":690,"v2_position":2,"v2_color":{"color_left":{"r":10,"g":20,"b":30}}},{"time":3000,"content":"字符串","up":"22"},{"time":4000,"content":"未知","up":"bad"}]}}`)
 		case "/pgc/view/web/season":
 			io.WriteString(w, `{"code":0,"result":{"episodes":[{"id":123456,"cid":998877}]}}`)
 		case "/998877.xml":
@@ -285,14 +285,17 @@ func TestDirectProviderSearchAndCommentsOffline(t *testing.T) {
 
 	// iQIYI comments (zlib XML).
 	qiyiComments, err := client.Comments(context.Background(), "qiyi:100000001")
-	if err != nil || len(qiyiComments) != 1 || qiyiComments[0].Text != "爱奇艺弹幕" || qiyiComments[0].Mode != 5 || qiyiComments[0].Color != 0x00ff00 {
+	if err != nil || len(qiyiComments) != 1 || qiyiComments[0].Text != "爱奇艺弹幕" || qiyiComments[0].Mode != 5 || qiyiComments[0].Color != 0x00ff00 || qiyiComments[0].Likes != 1041 {
 		t.Fatalf("qiyi comments = %+v, err=%v", qiyiComments, err)
 	}
 
 	// MangoTV comments (CDN JSON).
 	mangoComments, err := client.Comments(context.Background(), "imgo:123456:654321")
-	if err != nil || len(mangoComments) != 1 || mangoComments[0].Text != "芒果弹幕" || mangoComments[0].Mode != 4 || mangoComments[0].Color != (10<<16|20<<8|30) {
+	if err != nil || len(mangoComments) != 3 || mangoComments[0].Text != "芒果弹幕" || mangoComments[0].Mode != 4 || mangoComments[0].Color != (10<<16|20<<8|30) {
 		t.Fatalf("mango comments = %+v, err=%v", mangoComments, err)
+	}
+	if mangoComments[0].Likes != 690 || mangoComments[1].Likes != 22 || mangoComments[2].Likes != 0 {
+		t.Fatalf("mango likes = %+v", mangoComments)
 	}
 
 	// Bilibili comments (raw-deflate XML).

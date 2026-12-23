@@ -83,6 +83,8 @@ func Filter(comments []Comment, opt FilterOptions) []Comment {
 			key := strings.ToLower(strings.TrimSpace(c.Text))
 			if idx, ok := recent[key]; ok && c.Time-out[idx].Time <= repeatMergeWindow && c.Time >= out[idx].Time {
 				counts[idx]++
+				// Keep one real count instead of adding votes across comments.
+				out[idx].Likes = max(out[idx].Likes, c.Likes)
 				continue
 			}
 			recent[key] = len(out)
