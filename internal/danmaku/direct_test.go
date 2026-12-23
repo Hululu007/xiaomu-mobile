@@ -52,7 +52,7 @@ func TestDirectProviderSearchAndCommentsOffline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	io.WriteString(fw, `<?xml version="1.0" encoding="UTF-8"?><i><d p="3.5,1,25,16711680,0,0,0,0">B站弹幕</d></i>`)
+	io.WriteString(fw, `<?xml version="1.0" encoding="UTF-8"?><i><d p="3.5,1,25,16711680,0,0,0,9007199254740993,10">B站弹幕</d></i>`)
 	fw.Close()
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -136,9 +136,9 @@ func TestDirectProviderSearchAndCommentsOffline(t *testing.T) {
 		case "/barrage/base/v00123456ab":
 			io.WriteString(w, `{"segment_index":{"30000":{"segment_start":"30000","segment_name":"seg2"},"0":{"segment_start":"0","segment_name":"seg1"}}}`)
 		case "/barrage/segment/v00123456ab/seg1":
-			io.WriteString(w, `{"barrage_list":[{"time_offset":"5000","content":"腾讯首段","content_style":"{\"gradient_colors\":[\"#FF0000\"],\"position\":2}"}]}`)
+			io.WriteString(w, `{"barrage_list":[{"time_offset":"5000","content":"腾讯首段","up_count":"37","content_style":"{\"gradient_colors\":[\"#FF0000\"],\"position\":2}"}]}`)
 		case "/barrage/segment/v00123456ab/seg2":
-			io.WriteString(w, `{"barrage_list":[{"time_offset":35000,"content":"腾讯二段","content_style":"{\"color\":\"00ff00\",\"position\":3}"}]}`)
+			io.WriteString(w, `{"barrage_list":[{"time_offset":35000,"content":"腾讯二段","up_count":{},"show_weight":42,"content_style":"{\"color\":\"00ff00\",\"position\":3}"}]}`)
 		case "/video/video/baseinfo/100000001":
 			io.WriteString(w, `{"data":{"durationSec":290,"displayBarrage":true}}`)
 		case "/bullet/00/01/100000001_300_1.z":
@@ -151,6 +151,11 @@ func TestDirectProviderSearchAndCommentsOffline(t *testing.T) {
 			io.WriteString(w, `{"data":{"items":[{"time":2000,"content":"芒果弹幕","up":690,"v2_position":2,"v2_color":{"color_left":{"r":10,"g":20,"b":30}}},{"time":3000,"content":"字符串","up":"22"},{"time":4000,"content":"未知","up":"bad"}]}}`)
 		case "/pgc/view/web/season":
 			io.WriteString(w, `{"code":0,"result":{"episodes":[{"id":123456,"cid":998877}]}}`)
+		case "/x/v2/dm/thumbup/stats":
+			if r.URL.Query().Get("oid") != "998877" || r.URL.Query().Get("ids") != "9007199254740993" {
+				t.Errorf("unexpected stats query: %s", r.URL.RawQuery)
+			}
+			io.WriteString(w, `{"code":0,"data":{"9007199254740993":{"likes":7,"user_like":1}}}`)
 		case "/998877.xml":
 			w.Write(biliCompressed.Bytes())
 		case "/v_show/id_XMTIzNDU2Nzg5MA==.html":
@@ -188,7 +193,7 @@ func TestDirectProviderSearchAndCommentsOffline(t *testing.T) {
 			}
 			switch payload.Mat {
 			case 0:
-				io.WriteString(w, `{"ret":["SUCCESS::调用成功"],"data":{"result":"{\"code\":1,\"data\":{\"result\":[{\"playat\":4000,\"content\":\"优酷首段\",\"propertis\":\"{\\\"color\\\":16711680,\\\"pos\\\":1}\"},{\"playat\":\"65000\",\"content\":\"优酷滚动\",\"propertis\":\"{\\\"color\\\":\\\"65280\\\",\\\"pos\\\":\\\"3\\\"}\"}]}}"}}`)
+				io.WriteString(w, `{"ret":["SUCCESS::调用成功"],"data":{"result":"{\"code\":1,\"data\":{\"result\":[{\"playat\":4000,\"content\":\"优酷首段\",\"extFields\":{\"voteUp\":63},\"propertis\":\"{\\\"color\\\":16711680,\\\"pos\\\":1}\"},{\"playat\":\"65000\",\"content\":\"优酷滚动\",\"extFields\":false,\"propertis\":\"{\\\"color\\\":\\\"65280\\\",\\\"pos\\\":\\\"3\\\"}\"}]}}"}}`)
 			case 2:
 				io.WriteString(w, `{"ret":["SUCCESS::调用成功"],"data":{"result":"{\"code\":1,\"data\":{\"result\":[{\"playat\":130000,\"content\":\"优酷二段\",\"propertis\":\"{\\\"color\\\":255,\\\"pos\\\":2}\"}]}}"}}`)
 			default:
@@ -276,10 +281,10 @@ func TestDirectProviderSearchAndCommentsOffline(t *testing.T) {
 	if err != nil || len(qqComments) != 2 {
 		t.Fatalf("qq comments = %+v, err=%v", qqComments, err)
 	}
-	if qqComments[0].Text != "腾讯首段" || qqComments[0].Mode != 5 || qqComments[0].Color != 0xff0000 || qqComments[0].Time != 5*time.Second {
+	if qqComments[0].Likes != 37 || qqComments[0].Text != "腾讯首段" || qqComments[0].Mode != 5 || qqComments[0].Color != 0xff0000 || qqComments[0].Time != 5*time.Second {
 		t.Fatalf("qq comment[0] = %+v", qqComments[0])
 	}
-	if qqComments[1].Text != "腾讯二段" || qqComments[1].Mode != 4 || qqComments[1].Color != 0x00ff00 || qqComments[1].Time != 35*time.Second {
+	if qqComments[1].Likes != 0 || qqComments[1].Text != "腾讯二段" || qqComments[1].Mode != 4 || qqComments[1].Color != 0x00ff00 || qqComments[1].Time != 35*time.Second {
 		t.Fatalf("qq comment[1] = %+v", qqComments[1])
 	}
 
@@ -300,7 +305,7 @@ func TestDirectProviderSearchAndCommentsOffline(t *testing.T) {
 
 	// Bilibili comments (raw-deflate XML).
 	biliComments, err := client.Comments(context.Background(), "bili:ep:123456")
-	if err != nil || len(biliComments) != 1 || biliComments[0].Text != "B站弹幕" || biliComments[0].Color != 0xff0000 {
+	if err != nil || len(biliComments) != 1 || biliComments[0].Likes != 7 || biliComments[0].Text != "B站弹幕" || biliComments[0].Color != 0xff0000 {
 		t.Fatalf("bili comments = %+v, err=%v", biliComments, err)
 	}
 
@@ -309,10 +314,10 @@ func TestDirectProviderSearchAndCommentsOffline(t *testing.T) {
 	if err != nil || len(youkuComments) != 3 {
 		t.Fatalf("youku comments = %+v, err=%v", youkuComments, err)
 	}
-	if youkuComments[0].Text != "优酷首段" || youkuComments[0].Mode != 5 || youkuComments[0].Color != 0xff0000 || youkuComments[0].Time != 4*time.Second {
+	if youkuComments[0].Likes != 63 || youkuComments[0].Text != "优酷首段" || youkuComments[0].Mode != 5 || youkuComments[0].Color != 0xff0000 || youkuComments[0].Time != 4*time.Second {
 		t.Fatalf("youku comment[0] = %+v", youkuComments[0])
 	}
-	if youkuComments[1].Text != "优酷滚动" || youkuComments[1].Mode != 1 || youkuComments[1].Color != 0x00ff00 || youkuComments[1].Time != 65*time.Second {
+	if youkuComments[1].Likes != 0 || youkuComments[1].Text != "优酷滚动" || youkuComments[1].Mode != 1 || youkuComments[1].Color != 0x00ff00 || youkuComments[1].Time != 65*time.Second {
 		t.Fatalf("youku comment[1] = %+v", youkuComments[1])
 	}
 	if youkuComments[2].Text != "优酷二段" || youkuComments[2].Mode != 4 || youkuComments[2].Color != 0x0000ff || youkuComments[2].Time != 130*time.Second {
