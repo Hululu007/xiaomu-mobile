@@ -735,6 +735,7 @@ func (p *directProvider) tencentComments(ctx context.Context, vid string) ([]Com
 		}
 		var doc struct {
 			List []struct {
+				Likes        flexString `json:"up_count"`
 				TimeOffset   flexString `json:"time_offset"`
 				Content      string     `json:"content"`
 				ContentStyle string     `json:"content_style"`
@@ -766,7 +767,7 @@ func (p *directProvider) tencentComments(ctx context.Context, vid string) ([]Com
 					mode = posToMode(style.Position, 2, 3)
 				}
 			}
-			out = append(out, Comment{Time: t, Mode: mode, Color: color, Text: text})
+			out = append(out, Comment{Time: t, Mode: mode, Color: color, Text: text, Likes: parseLikes(string(item.Likes))})
 		}
 		return out, nil
 	})
@@ -824,14 +825,6 @@ func (p *directProvider) iqiyiComments(ctx context.Context, tvid string) ([]Comm
 		}
 		return parseIqiyiBulletXML(xmlBytes)
 	})
-}
-
-func parseLikes(raw string) int {
-	n, err := strconv.Atoi(strings.TrimSpace(raw))
-	if err != nil || n < 0 {
-		return 0
-	}
-	return n
 }
 
 func parseIqiyiBulletXML(data []byte) ([]Comment, error) {
@@ -1046,7 +1039,11 @@ func (p *directProvider) bilibiliComments(ctx context.Context, kind, value strin
 	if err != nil {
 		return nil, fmt.Errorf("解压B站弹幕失败：%w", err)
 	}
-	return Parse(xmlBytes)
+	comments, err := parse(xmlBytes, true)
+	if err == nil {
+		p.biliLikes(ctx, cid, comments)
+	}
+	return comments, err
 }
 
 type youkuDanmuMsg struct {
@@ -1272,9 +1269,10 @@ func (p *directProvider) youkuFetchWindow(ctx context.Context, vid string, mat, 
 		Code flexString `json:"code"`
 		Data struct {
 			Result []struct {
-				PlayAt    flexString `json:"playat"`
-				Content   string     `json:"content"`
-				Propertis string     `json:"propertis"`
+				PlayAt    flexString      `json:"playat"`
+				Content   string          `json:"content"`
+				Ext       json.RawMessage `json:"extFields"`
+				Propertis string          `json:"propertis"`
 			} `json:"result"`
 		} `json:"data"`
 	}
@@ -1308,7 +1306,7 @@ func (p *directProvider) youkuFetchWindow(ctx context.Context, vid string, mat, 
 				}
 			}
 		}
-		out = append(out, Comment{Time: t, Mode: mode, Color: color, Text: text})
+		out = append(out, Comment{Time: t, Mode: mode, Color: color, Text: text, Likes: youkuLikes(item.Ext)})
 	}
 	return out, nil
 }
