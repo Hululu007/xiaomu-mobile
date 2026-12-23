@@ -1335,7 +1335,7 @@ func (s *shell) playerBottomBar(p *playerState, fullscreen bool) {
 	if fullscreen {
 		bar.Style(style.Left(left+14), style.Right(right+14), style.Bottom(bottom+12), style.Gap(12))
 	} else if !p.live {
-		bar.Style(style.Left(left), style.Right(right), style.Padding(10, 6, 12, 6), style.Gap(2))
+		bar.Style(style.Left(left), style.Right(right), style.Padding(10, 4, 12, 4), style.Gap(2))
 	}
 	bar.Children(func() {
 		if fullscreen && !p.live {
