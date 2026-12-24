@@ -103,6 +103,35 @@ func TestDockSwipeChangesOnePageAndVerticalDoesNot(t *testing.T) {
 	}
 }
 
+func TestDockFastSwipeStopsAtAdjacentPage(t *testing.T) {
+	for _, tc := range []struct {
+		from, want int
+		start, end float32
+	}{
+		{tabHome, tabLibrary, 350, 40},
+		{tabSettings, tabLive, 40, 350},
+	} {
+		s := fakeShell()
+		s.tab = tc.from
+		tt := ui.NewTester(s.view, 390, 844)
+		tt.FingerDown(ui.Point{X: tc.start, Y: 420})
+		tt.FingerMove(ui.Point{X: 195, Y: 420})
+		tt.Frame()
+		tt.FingerMove(ui.Point{X: tc.end, Y: 420})
+		tt.FingerUp(ui.Point{X: tc.end, Y: 420})
+		if s.tab != tc.want {
+			t.Errorf("fast swipe from %d landed on %d, want %d", tc.from, s.tab, tc.want)
+		}
+		base := float32(s.dockIndex(tc.from))
+		for range 60 {
+			tt.Frame()
+			if at := s.pageAt.Peek(); abs32(at-base) > 1.001 {
+				t.Fatalf("fast swipe from page %v overshot to %v", base, at)
+			}
+		}
+	}
+}
+
 func TestContinueWatchingStripKeepsThePage(t *testing.T) {
 	s := fakeShell()
 	for range 4 {
