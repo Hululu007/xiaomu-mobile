@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"runtime"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -142,6 +143,17 @@ func (s *shell) view() {
 			}
 			s.page()
 		})
+		// Fade from the window color once, independent of data and inset
+		// changes. Only the system launch screen draws the centered mark.
+		if !s.canGoBack() {
+			cover := ui.NewAnimated(1, ui.Animation{Duration: 180 * time.Millisecond})
+			cover.Set(0)
+			ui.Show(func() bool { return !cover.Settled() }, func() {
+				ui.Box().PassThrough(true).Style(style.Position(style.Absolute),
+					style.Left(0), style.Right(0), style.Top(0), style.Bottom(0),
+					style.Background(colBG), ui.LiveOpacity(cover))
+			})
+		}
 	})
 }
 

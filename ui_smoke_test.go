@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -197,6 +198,7 @@ func TestLiquidGlassChrome(t *testing.T) {
 	if tab.Y+tab.H > 844-34 {
 		t.Fatalf("settings tab overlaps the bottom safe area: %+v", tab)
 	}
+	tt.Advance(200 * time.Millisecond) // Sample after the launch fade.
 	// Sample the glass beside the icon stroke. The orb's icon sits in
 	// its center, and a tab icon sits in the middle of its cell.
 	xSearch, ySearch := int(search.X+8), int(search.Y+search.H/2)
