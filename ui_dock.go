@@ -28,8 +28,7 @@ const (
 
 var (
 	// Page, thumb and icon color share SwiftUI's smooth spring: mass 1,
-	// stiffness ω², damping 2ω, ω = 2π/0.5. A flick keeps its speed and
-	// settles without sliding past the page.
+	// stiffness ω², damping 2ω, ω = 2π/0.5.
 	dockSpring     = smoothSpring(smoothPeriod)
 	pressInSpring  = ui.SpringOptions{Stiffness: 700, Damping: 50}
 	pressOutSpring = ui.SpringOptions{Stiffness: 380, Damping: 12}
@@ -263,9 +262,7 @@ func (s *shell) onPagerPointer(ev ui.PointerEvent, width float32, tabs []int) {
 	}
 }
 
-// finishPagerDrag lands on the page where the flick would come to rest.
-// UIScrollView's fast deceleration usually reaches the next page; a very
-// fast flick can skip one.
+// finishPagerDrag lets a flick advance at most one page from its start.
 func (s *shell) finishPagerDrag(width float32, tabs []int, cancel bool) {
 	if !s.dragOn {
 		return
@@ -277,8 +274,13 @@ func (s *shell) finishPagerDrag(width float32, tabs []int, cancel bool) {
 		return
 	}
 	rest := s.pageAt.Peek() + projectPages(s.pageAt.Velocity())
-	dest := clampPage(int(math.Round(float64(rest))), n)
-	s.selectTab(tabs[dest])
+	dest := int(math.Round(float64(rest)))
+	if dest < base-1 || dest > base+1 {
+		// Don't carry a multi-page flick's velocity into the settling spring.
+		s.pageAt.Stop()
+		dest = max(base-1, min(dest, base+1))
+	}
+	s.selectTab(tabs[clampPage(dest, n)])
 }
 
 // projectPages is how far a flick coasts, in pages. Velocity is pages per
