@@ -161,6 +161,9 @@ func TestPrivateLibraryTabOpensCollectionAndPreservesLibraryTab(t *testing.T) {
 	if err := tt.Click("媒体库"); err != nil {
 		t.Fatal(err)
 	}
+	for i := 0; i < 60 && tt.HasText("豆瓣榜单"); i++ {
+		tt.Frame()
+	}
 	if s.tab != tabPrivate || !tt.HasText("家庭电影库") || !tt.HasText("家里的库 · 本人") ||
 		!tt.HasText("第二个库 · 访客") || tt.HasText("豆瓣榜单") || tt.HasText("继续观看") {
 		t.Fatal("private tab should open the saved account's library")
@@ -199,33 +202,43 @@ func TestFiveTabsFitNarrowPhone(t *testing.T) {
 	s.tab = tabLibrary
 	tt := ui.NewTester(s.view, width, height)
 	tt.SetInsets(48, 0, bottom, 0)
-	labels := []string{"主页", "片库", "媒体库", "直播", "设置"}
-	fourTabLibrary, ok := tt.Find("片库")
-	if !ok || tt.HasText("媒体库") {
-		t.Fatal("private tab appeared before adding an account")
+	library, ok := tt.Find("片库")
+	search, searchOK := tt.Find("搜索")
+	if !ok || !searchOK || tt.HasText("媒体库") {
+		t.Fatal("private tab or search orb missing before adding an account")
 	}
-	s.private.servers = []store.MediaServer{{ID: 1}}
-	s.refresh()
-	tt.Frame()
+	if search.X < library.X+library.W || search.W < 44 || search.H < 44 || search.X+search.W > width-20 {
+		t.Fatalf("search orb should sit to the right of the tabs: library %+v search %+v", library, search)
+	}
+	labels := []string{"主页", "片库", "直播", "设置"}
 	var previous ui.Rect
 	for _, label := range labels {
 		bounds, ok := tt.Find(label)
 		if !ok || bounds.W < 44 || bounds.H < 44 {
 			t.Fatalf("tab %q does not have a 44-point touch target: %+v", label, bounds)
 		}
-		if bounds.X < 20 || bounds.X+bounds.W > width-20 || bounds.Y+bounds.H > height-bottom-10 {
-			t.Fatalf("tab %q extends outside the safe navigation area: %+v", label, bounds)
+		if bounds.X < 20 || bounds.X+bounds.W > search.X || bounds.Y+bounds.H > height-bottom-10 {
+			t.Fatalf("tab %q extends outside the capsule: %+v", label, bounds)
 		}
-		if previous.W != 0 && (bounds.X < previous.X+previous.W+3 || bounds.Y != previous.Y || math.Abs(float64(bounds.W-previous.W)) > 0.01) {
+		if previous.W != 0 && (bounds.X < previous.X+previous.W-1 || bounds.X > previous.X+previous.W+3 || bounds.Y != previous.Y || math.Abs(float64(bounds.W-previous.W)) > 0.01) {
 			t.Fatalf("tab %q is not evenly spaced on the same row: %+v after %+v", label, bounds, previous)
 		}
 		previous = bounds
+	}
+	s.private.servers = []store.MediaServer{{ID: 1}}
+	s.refresh()
+	tt.Frame()
+	media, mediaOK := tt.Find("媒体库")
+	gear, gearOK := tt.Find("设置")
+	kept, keptOK := tt.Find("片库")
+	if !mediaOK || !gearOK || !keptOK || media.Y != library.Y || gear.Y > 120 || kept != library {
+		t.Fatalf("settings should move to the header and the tabs stay put: media %+v gear %+v library %+v", media, gear, kept)
 	}
 	s.private.servers = nil
 	s.refresh()
 	tt.Frame()
 	restored, ok := tt.Find("片库")
-	if !ok || tt.HasText("媒体库") || restored != fourTabLibrary {
+	if !ok || tt.HasText("媒体库") || restored != library {
 		t.Fatal("four-tab layout did not return after removing the account")
 	}
 }
