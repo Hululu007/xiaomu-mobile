@@ -388,10 +388,6 @@ func (s *shell) dockTab(i, tab int) {
 			style.Width(36), style.Height(36), style.Radius(999), style.NoShrink(true),
 			style.Align(style.Center), style.Justify(style.Center),
 			ui.LivePose(ui.AnimatedPose{Scale: s.pressScale[i]}),
-			style.Background(func() style.Color {
-				return style.RGBA(0, 0, 0, 0.32*pressDepth(s.pressScale[i].Get()))
-			}),
-			style.Shadow(func() style.BoxShadow { return pressInset(s.pressScale[i].Get()) }),
 		)
 		face.Children(func() { s.dockTabIcon(i, tab) })
 	})
