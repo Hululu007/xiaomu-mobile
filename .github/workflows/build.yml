@@ -169,22 +169,16 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Install mygo CLI
-        run: |
-          go install github.com/egoist/mygo/cmd/mygo@${{ env.MYGO_VERSION }}
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-
       - name: Toolchain versions
         run: |
           xcodebuild -version
           xcode-select -p
-          mygo doctor || true
 
       # 模拟器包 ad-hoc 签名（ios_sign.go signForSimulator 用 "-"），
       # 不需要 Apple 账号/provisioning profile，裸 runner 就能出。
       # 注意：这是模拟器 .app，只能装模拟器，不能给真机自签用。
       - name: Build iOS simulator
-        run: mygo build -platform ios/simulator
+        run: sh scripts/mygo-ios.sh simulator
 
       - name: Show artifacts
         run: find dist -type f | sort
@@ -214,9 +208,7 @@ jobs:
           go-version-file: go.mod
 
       - name: Build and inspect unsigned device IPA
-        run: |
-          GOBIN="$RUNNER_TEMP" go install github.com/egoist/mygo/cmd/mygo@"$MYGO_VERSION"
-          PATH="$RUNNER_TEMP:$PATH" sh scripts/mygo-ios.sh
+        run: sh scripts/mygo-ios.sh
 
       - uses: actions/upload-artifact@v4
         with:

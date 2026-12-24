@@ -9,12 +9,7 @@
   set -eu
   export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
   export GOWORK=off GOTOOLCHAIN=go1.27.4
-  tools=$(mktemp -d)
-  trap 'rm -rf "$tools"' EXIT
-  go mod download github.com/egoist/mygo
-  src=$(go list -m -f '{{.Dir}}' github.com/egoist/mygo)
-  (cd "$src" && go build -o "$tools/mygo" ./cmd/mygo)
-  PATH="$tools:$PATH" sh scripts/mygo-ios.sh
+  sh scripts/mygo-ios.sh
 )
 ```
 
