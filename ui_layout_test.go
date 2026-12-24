@@ -72,7 +72,7 @@ func TestPageHeadersUseTopInsetOnce(t *testing.T) {
 		label string
 		open  func(*shell)
 	}{
-		{"home", "搜索影片、演员…", func(s *shell) { s.tab = tabHome }},
+		{"home", "小幕", func(s *shell) { s.tab = tabHome }},
 		{"library", "我的追剧", func(s *shell) { s.tab = tabLibrary }},
 		{"live", "直播频道", func(s *shell) { s.tab = tabLive }},
 		{"settings", "小幕", func(s *shell) { s.tab = tabSettings }},
@@ -1791,5 +1791,27 @@ func TestLongListsReachTheirLastResult(t *testing.T) {
 				t.Fatal("last result is missing after scrolling to the end")
 			}
 		})
+	}
+}
+
+func TestLaunchFade(t *testing.T) {
+	s := fakeShell()
+	tt := ui.NewTester(s.view, 390, 844)
+	// The tester advances 16 ms before painting its first frame.
+	first := tt.Image()
+	top := first.RGBAAt(0, 0)
+	start := first.RGBAAt(195, 843)
+	tt.SetInsets(47, 0, 34, 0)
+	tt.Advance(50 * time.Millisecond)
+	mid := tt.Image().RGBAAt(195, 843)
+	tt.Advance(150 * time.Millisecond)
+	end := tt.Image().RGBAAt(195, 843)
+	if top != (color.RGBA{11, 21, 48, 255}) || start.A != 255 || !(11 < start.R && start.R < mid.R && mid.R < end.R) {
+		t.Fatalf("top %v, bottom %v -> %v -> %v", top, start, mid, end)
+	}
+	s.refresh()
+	tt.Frame()
+	if got := tt.Image().RGBAAt(195, 843); got != end {
+		t.Fatalf("refresh restarted fade: %v", got)
 	}
 }

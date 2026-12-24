@@ -29,20 +29,40 @@
              android:launchMode="singleTask"
              android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|fontScale|density|locale|layoutDirection"
              android:windowSoftInputMode="adjustResize">
-@@ -607,6 +605,12 @@
+@@ -607,6 +605,31 @@
  			files[filepath.Join("values-night", "mygo_splash_color.xml")] = color(o.SplashDark)
  		}
- 		items = "        <item name=\"android:windowBackground\">@color/mygo_splash</item>\n"
+-		items = "        <item name=\"android:windowBackground\">@color/mygo_splash</item>\n"
++		items = "        <item name=\"android:windowBackground\">@drawable/launch_window</item>\n"
 +		items += `        <item name="android:colorBackground">@color/mygo_splash</item>
 +        <item name="android:statusBarColor">@android:color/transparent</item>
 +        <item name="android:enforceStatusBarContrast">false</item>
 +        <item name="android:windowLightStatusBar">false</item>
 +        <item name="android:windowLightNavigationBar">false</item>
 +`
++		files["drawable/launch_window.xml"] = `<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
++    <item android:drawable="@color/mygo_splash"/>
++    <item android:drawable="@drawable/launch_mark" android:gravity="center"
++        android:width="64dp" android:height="64dp"/>
++</layer-list>
++`
++		// Keep 64dp of the system's 288dp icon canvas, inside the mask.
++		files["drawable-v31/launch_icon.xml"] = `<inset xmlns:android="http://schemas.android.com/apk/res/android"
++    android:drawable="@drawable/launch_mark" android:inset="38.889%"/>
++`
++		// API 31+ draws its own icon. Leave only the solid window behind it.
++		files["values-v31/launch_window.xml"] = `<resources>
++    <item type="drawable" name="launch_window">@color/mygo_splash</item>
++</resources>
++`
  		v31 = "        <item name=\"android:windowSplashScreenBackground\">@color/mygo_splash</item>\n"
++		if !o.HideSplashIcon {
++			v31 += `        <item name="android:windowSplashScreenAnimatedIcon">@drawable/launch_icon</item>
++`
++		}
  	}
  	if o.HideSplashIcon {
-@@ -657,7 +661,7 @@
+@@ -657,7 +680,7 @@
  // system's default, https only.
  func writeAndroidNetworkSecurity(res string, hosts []string) error {
  	var b strings.Builder
@@ -51,7 +71,15 @@
  	for _, h := range hosts {
  		fmt.Fprintf(&b, "        <domain includeSubdomains=\"false\">%s</domain>\n", html.EscapeString(h))
  	}
-@@ -724,10 +728,11 @@
+@@ -718,0 +742,7 @@
++	mark, err := os.ReadFile(dc.path("resources/launch.png"))
++	if err != nil {
++		return err
++	}
++	if err := writeResFiles(res, map[string]string{"drawable-xxhdpi/launch_mark.png": string(mark)}); err != nil {
++		return err
++	}
+@@ -724,10 +754,11 @@
  			return err
  		}
  	}

@@ -114,13 +114,17 @@ go install github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.14
 mygo doctor
 sh scripts/mygo-android.sh dev -platform android
 sh scripts/mygo-android.sh build -platform android
-mygo build -platform ios/simulator
+sh scripts/mygo-ios.sh simulator
 sh scripts/mygo-ios.sh
 go test ./...
 go vet ./...
 ```
 
-Android 构建需要 SDK、NDK 和 JDK。仓库脚本会应用针对当前 MyGo 版本的 Android 补丁。iOS 构建需要 macOS 与 Xcode。`ios/simulator` 仅用于模拟器。构建真机 IPA 请用仓库脚本 `sh scripts/mygo-ios.sh`，它会加载 `scripts/ios-device.xcconfig`，确保播放器能从应用的 `Frameworks` 目录查找 Libmpv 依赖。`mygo.json` 已设置 `ios.distribution = "unsigned"`。
+Android 构建需要 SDK、NDK 和 JDK。仓库脚本会应用针对当前 MyGo 版本的 Android 补丁。
+
+iOS 构建需要 macOS 与 Xcode。模拟器和真机都用 `scripts/mygo-ios.sh` 构建。脚本会给 MyGo 原生宿主应用启动底色补丁，让根视图从创建时就沿用启动画面的深蓝色（`#0B1530`）。
+
+加 `simulator` 参数构建模拟器应用，不加参数构建未签名的真机 IPA。真机构建会加载 `scripts/ios-device.xcconfig`，确保播放器能从应用的 `Frameworks` 目录查找 Libmpv 依赖。`mygo.json` 已设置 `ios.distribution = "unsigned"`。
 
 - [开发与提交约定](AGENTS.md)
 - [移动端验证记录](docs/phase0.md)

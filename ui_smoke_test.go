@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -186,9 +187,9 @@ func TestLiquidGlassChrome(t *testing.T) {
 	tt := ui.NewTester(s.view, 390, 844)
 	tt.SetInsets(54, 0, 34, 0)
 
-	search, ok := tt.Find("搜索影片、演员…")
+	search, ok := tt.Find("搜索")
 	if !ok {
-		t.Fatal("home search button not found")
+		t.Fatal("search button not found")
 	}
 	tab, ok := tt.Find("设置")
 	if !ok {
@@ -197,16 +198,20 @@ func TestLiquidGlassChrome(t *testing.T) {
 	if tab.Y+tab.H > 844-34 {
 		t.Fatalf("settings tab overlaps the bottom safe area: %+v", tab)
 	}
-	ySearch, yTab := int(search.Y+search.H/2), int(tab.Y+tab.H/2)
-	glassSearch := tt.Image().RGBAAt(350, ySearch)
-	glassTab := tt.Image().RGBAAt(195, yTab)
+	tt.Advance(200 * time.Millisecond) // Sample after the launch fade.
+	// Sample the glass beside the icon stroke. The orb's icon sits in
+	// its center, and a tab icon sits in the middle of its cell.
+	xSearch, ySearch := int(search.X+8), int(search.Y+search.H/2)
+	xTab, yTab := int(tab.X+6), int(tab.Y+tab.H/2)
+	glassSearch := tt.Image().RGBAAt(xSearch, ySearch)
+	glassTab := tt.Image().RGBAAt(xTab, yTab)
 
 	tt.SetPreferences(ui.Preferences{ReduceTransparency: true})
 	opaque := color.RGBA{R: colFlat.R, G: colFlat.G, B: colFlat.B, A: 255}
-	if got := tt.Image().RGBAAt(350, ySearch); got != opaque || got == glassSearch {
+	if got := tt.Image().RGBAAt(xSearch, ySearch); got != opaque || got == glassSearch {
 		t.Errorf("search button should switch from glass (%v) to opaque (%v), got %v", glassSearch, opaque, got)
 	}
-	if got := tt.Image().RGBAAt(195, yTab); got != opaque || got == glassTab {
+	if got := tt.Image().RGBAAt(xTab, yTab); got != opaque || got == glassTab {
 		t.Errorf("tab bar should switch from glass (%v) to opaque (%v), got %v", glassTab, opaque, got)
 	}
 
