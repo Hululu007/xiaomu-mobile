@@ -113,25 +113,20 @@ func (s *shell) showResumeNotice() {
 	})
 }
 
-// homeHeader: logo + 小幕 on the left, search capsule on the right,
-// side by side (prototype home top bar). The capsule is a button
-// into the search page, not an input.
+// homeHeader is the logo and name. Search lives on the dock. The gear
+// appears only after a media server takes the settings tab.
 func (s *shell) homeHeader() {
-	ui.Row().Style(style.Width(style.Fill), style.Padding(10, 16, 6, 16), style.Gap(10), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+	ui.Row().Style(style.Width(style.Fill), style.Padding(8, 16), style.Gap(10), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 		ui.Row().Style(style.Gap(7), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 			if src := logoImage(); src != nil {
 				ui.Image(func() ui.ImageSource { return src }).Style(style.Width(26), style.Height(26), style.Radius(6), style.NoShrink(true))
 			}
 			ui.Text("小幕").Style(style.FontSize(19), style.FontWeight(style.Bold), style.LetterSpacing(1.1), style.TextColor(colText), style.NoShrink(true))
 		})
-		box := ui.Row().Style(style.Grow(1), style.Basis(0), style.Height(38), style.Align(style.Center), style.Gap(8), style.Radius(999), style.Padding(0, 13))
-		liquidGlassChrome(box).Children(func() {
-			iconBox(20, colMuted, iconSearch)
-			ui.Text("搜索影片、演员…").Style(style.FontSize(13.5), style.TextColor(colMuted), style.SingleLine(true), style.MaxLines(1))
-		})
-		box.OnClick(s.action(func() {
-			s.openSearch()
-		}))
+		if len(s.private.servers) > 0 {
+			ui.Box().Style(style.Grow(1), style.Basis(0))
+			s.headerGear()
+		}
 	})
 }
 
