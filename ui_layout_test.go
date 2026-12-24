@@ -1793,3 +1793,25 @@ func TestLongListsReachTheirLastResult(t *testing.T) {
 		})
 	}
 }
+
+func TestLaunchFade(t *testing.T) {
+	s := fakeShell()
+	tt := ui.NewTester(s.view, 390, 844)
+	// The tester advances 16 ms before painting its first frame.
+	first := tt.Image()
+	top := first.RGBAAt(0, 0)
+	start := first.RGBAAt(195, 843)
+	tt.SetInsets(47, 0, 34, 0)
+	tt.Advance(50 * time.Millisecond)
+	mid := tt.Image().RGBAAt(195, 843)
+	tt.Advance(150 * time.Millisecond)
+	end := tt.Image().RGBAAt(195, 843)
+	if top != (color.RGBA{11, 21, 48, 255}) || start.A != 255 || !(11 < start.R && start.R < mid.R && mid.R < end.R) {
+		t.Fatalf("top %v, bottom %v -> %v -> %v", top, start, mid, end)
+	}
+	s.refresh()
+	tt.Frame()
+	if got := tt.Image().RGBAAt(195, 843); got != end {
+		t.Fatalf("refresh restarted fade: %v", got)
+	}
+}

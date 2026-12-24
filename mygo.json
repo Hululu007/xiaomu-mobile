@@ -12,6 +12,10 @@
   "version": "0.1.14",
   "icon": "resources/icon.png",
   "ios": {
+    "launchScreen": {
+      "background": "#0b1530",
+      "image": "resources/launch.png"
+    },
     "distribution": "unsigned",
     "backgroundModes": ["audio"],
     "infoPlist": {
