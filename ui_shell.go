@@ -1,5 +1,5 @@
 // Page data and scroll positions live in the shell across navigation.
-// The dock is a glass capsule of four icons plus a separate search circle.
+// The bottom bar is the prototype's floating glass capsule.
 package main
 
 import (
@@ -32,14 +32,6 @@ type shell struct {
 	playback                              *playback.Service
 	tab                                   int
 	changed                               *ui.Signal[struct{}]
-	pageAt                                *ui.Animated
-	pageGoal                              *ui.Signal[int]
-	pressScale                            [5]*ui.Animated
-	settingsOver                          *ui.Signal[bool]
-	returnTab                             int
-	dragOn, dragLocked                    bool
-	dragBase                              int
-	dragPage, dragX                       float32
 	homeScroll, settingsScroll, panScroll *ui.ScrollState
 
 	home        homeState
@@ -78,7 +70,6 @@ func newShell(a *app.App) *shell {
 // a UI action or a posted result. Inputs, posters and playback progress have
 // their own bindings so they don't remount the page on each change.
 func (s *shell) refresh() {
-	s.reconcileDock()
 	if s.changed != nil {
 		s.changed.Notify()
 	}
@@ -112,7 +103,6 @@ func (s *shell) view() {
 		s.serversRead = true
 		s.loadMediaServers(&s.private)
 	}
-	s.prepareDockMotion()
 	theme := appTheme()
 	ui.Effect(func() { c.SetTheme(theme.WithPreferences(c.Preferences())) })
 	s.changed = ui.NewSignal(struct{}{})
@@ -192,10 +182,66 @@ func (s *shell) page() {
 			s.searchView()
 			return
 		}
-		ui.Box().Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.MinHeight(0), style.Overflow(style.Clip)).Children(func() {
-			ui.Show(func() bool { return s.settingsOver.Get() }, func() { s.settingsView() }, func() { s.tabPager() })
+		ui.Box().Key(s.tab).Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.MinHeight(0), style.Overflow(style.Clip)).Children(func() {
+			switch s.tab {
+			case tabLibrary:
+				s.libraryView()
+			case tabPrivate:
+				s.privateLibrary(&s.private)
+			case tabLive:
+				s.liveView()
+			case tabSettings:
+				s.settingsView()
+			default:
+				s.homeView()
+			}
 		})
-		ui.Dynamic(s.dock)
+		ui.Dynamic(s.tabBar)
+	})
+}
+
+func (s *shell) tabBar() {
+	c := ui.Current()
+	insets := c.SafeArea().Get()
+	right, bottom, left := insets.Right, insets.Bottom, insets.Left
+	if bottom > 120 { // keyboard up
+		return
+	}
+	if (s.tab == tabSettings && (s.settings.sheet != setSheetNone || s.settings.panOpen || s.settings.aboutOpen || s.media != nil)) ||
+		(s.tab == tabLive && s.live.importOpen) {
+		return
+	}
+	// Absolute edges are the window's, so the bar has to clear the
+	// gesture area itself.
+	hasPrivate := len(s.private.servers) > 0
+	bar := ui.Row().Style(style.Position(style.Absolute), style.Left(max(20, left)), style.Right(max(20, right)), style.Bottom(10+bottom), style.Radius(999), style.Padding(5, 5), style.Gap(4)).Role(ui.RoleTabList)
+	liquidGlassChrome(bar).Children(func() {
+		for i, t := range shellTabs {
+			if i == tabPrivate && !hasPrivate {
+				continue
+			}
+			on := i == s.tab
+			labelCol, iconCol := colMuted, colMuted
+			item := ui.Column().Key(i).Style(style.Grow(1), style.Basis(0), style.Align(style.Center), style.Padding(4, 0, 3, 0), style.Gap(1), style.Radius(999)).
+				Role(ui.RoleTab).Label(t.label).Checked(on)
+			if hasPrivate {
+				item.Style(style.MinHeight(44), style.Justify(style.Center))
+			}
+			if on {
+				labelCol, iconCol = colAccentLt, colAccent
+				item.Style(style.Background(colAccentSft))
+			}
+			item.Children(func() {
+				iconBox(20, iconCol, t.icon)
+				ui.Text(t.label).Style(style.FontSize(10), style.TextColor(labelCol), ui.TextShadow(0, 1, 2, style.RGBA(0, 0, 0, 0.35)), style.NoWrap(true))
+			})
+			item.OnClick(s.action(func() {
+				if s.tab == tabHome && i != tabHome {
+					s.home.resumeRequest++
+				}
+				s.tab = i
+			}))
+		}
 	})
 }
 
@@ -275,14 +321,7 @@ func (s *shell) goBack() {
 		s.settings.sheet = setSheetNone
 	case s.tab == tabPrivate && len(s.private.browse) > 1:
 		s.private.backToParent()
-	case s.settingsOver != nil && s.settingsOver.Peek():
-		tab := tabHome
-		if s.dockIndex(s.returnTab) >= 0 {
-			tab = s.returnTab
-		}
-		s.settingsOver.Set(false)
-		s.selectTab(tab)
 	case s.tab != tabHome:
-		s.selectTab(tabHome)
+		s.tab = tabHome
 	}
 }

@@ -106,7 +106,6 @@ func (s *shell) libraryView() {
 	}
 	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 		noticeBanner(s.library.notice, 8, 0)
-		s.gearRow()
 		pageScroll().TrackScroll(keepScroll(&s.library.scroll)).Children(func() {
 			ui.Column().Style(style.Width(style.Fill), style.Padding(0, 0, tabPageBottomPadding, 0)).Children(func() {
 				sectionTitle("我的追剧")

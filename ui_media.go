@@ -144,24 +144,18 @@ func (s *shell) privateLibrary(m *mediaState) {
 					m.backToParent()
 				}))
 				ui.Text(p.item.Name).Style(style.FontSize(17), style.FontWeight(style.Bold), style.Grow(1), style.Basis(0), style.SingleLine(true), style.MaxLines(1))
-				s.headerGear()
 			})
 		} else if len(m.servers) > 1 {
-			ui.Row().Style(style.Width(style.Fill), style.Padding(4, 8, 4, 16), style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-				ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(8)).Children(func() {
-					for _, account := range m.servers {
-						selected := m.accountID == account.ID
-						chip(account.ServerName+" · "+account.Username, selected).Style(style.MinHeight(36)).Role(ui.RoleButton).Label(account.ServerName + " " + account.Username).Checked(selected).OnClick(s.action(func() {
-							if !selected {
-								s.openMediaAccount(m, account.ID)
-							}
-						}))
-					}
-				})
-				s.headerGear()
+			ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Width(style.Fill), style.Padding(4, 16), style.Gap(8), style.NoShrink(true)).Children(func() {
+				for _, account := range m.servers {
+					selected := m.accountID == account.ID
+					chip(account.ServerName+" · "+account.Username, selected).Style(style.MinHeight(36)).Role(ui.RoleButton).Label(account.ServerName + " " + account.Username).Checked(selected).OnClick(s.action(func() {
+						if !selected {
+							s.openMediaAccount(m, account.ID)
+						}
+					}))
+				}
 			})
-		} else {
-			s.gearRow()
 		}
 		if len(m.browse) > 0 {
 			s.mediaBrowseView(m, m.browse[len(m.browse)-1])

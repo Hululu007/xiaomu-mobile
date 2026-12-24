@@ -72,7 +72,7 @@ func TestPageHeadersUseTopInsetOnce(t *testing.T) {
 		label string
 		open  func(*shell)
 	}{
-		{"home", "小幕", func(s *shell) { s.tab = tabHome }},
+		{"home", "搜索影片、演员…", func(s *shell) { s.tab = tabHome }},
 		{"library", "我的追剧", func(s *shell) { s.tab = tabLibrary }},
 		{"live", "直播频道", func(s *shell) { s.tab = tabLive }},
 		{"settings", "小幕", func(s *shell) { s.tab = tabSettings }},

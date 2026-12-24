@@ -100,7 +100,6 @@ func (s *shell) liveView() {
 					s.live.importError = ""
 					s.live.importOpen = true
 				}))
-				s.headerGear()
 			})
 			noticeBanner(s.live.notice, 0, 8)
 			query := ui.NewSignal(s.live.query)
