@@ -59,7 +59,8 @@ type detailState struct {
 	synOpen      bool
 	activeTab    int
 	activeTabSet bool
-	tabIndAnim   *ui.Animated
+	tabIndInit   bool
+	tabIndTab    int
 	tabIndKey    string
 	tabCenters   map[int]float32
 	epRangePage  int
@@ -648,37 +649,47 @@ func (s *shell) detailLowerSection(d *detailState) {
 
 func (s *shell) detailNavStrip(d *detailState, active int) {
 	c := ui.Current()
-	const navPadX, navGap float32 = 16, 24
+	const (
+		navPadX float32 = 16
+		navGap  float32 = 24
+		tabPadX float32 = navGap / 2
+	)
 	tabs := []int{detailTabEpisodes, detailTabSources}
 	status := d.sourceStatusText()
 	if d.tabCenters == nil {
 		d.tabCenters = make(map[int]float32, len(tabs))
 	}
-	var sigBuf strings.Builder
-	cursor := navPadX
-	for i, tab := range tabs {
-		if i > 0 {
-			cursor += navGap
-		}
+	cursor := navPadX - tabPadX
+	for _, tab := range tabs {
 		label := "选集"
 		if tab == detailTabSources {
 			label = "片源"
 		}
-		w := c.ShapeText(label, style.Of(style.FontSize(15), style.FontWeight(style.Bold)), 0).Width + 4
+		txtStyle := style.Of(style.FontSize(14.5))
+		if tab == active {
+			txtStyle = style.Of(style.FontSize(15), style.FontWeight(style.Bold))
+		}
+		w := c.ShapeText(label, txtStyle, 0).Width + tabPadX*2
 		d.tabCenters[tab] = cursor + w/2
 		cursor += w
-		fmt.Fprintf(&sigBuf, "%d:%.0f|", tab, w)
 	}
-	sig := sigBuf.String()
+	const sig = "ep|src"
 	targetX := d.tabCenters[active]
-	if d.tabIndAnim == nil || d.tabIndKey != sig {
-		d.tabIndKey = sig
-		d.tabIndAnim = ui.NewAnimated(targetX, ui.Animation{Spring: ui.SpringOptions{Stiffness: 240, Damping: 22}})
+	ind := s.detailTabInd
+	if ind != nil {
+		if !d.tabIndInit || d.tabIndKey != sig {
+			d.tabIndInit = true
+			d.tabIndKey = sig
+			d.tabIndTab = active
+			ind.Jump(targetX)
+		} else if d.tabIndTab != active || abs32(ind.Target()-targetX) > 0.5 {
+			d.tabIndTab = active
+			ind.Set(targetX)
+		}
 	}
-	ind := d.tabIndAnim
 
 	ui.Box().Style(style.Width(style.Fill), style.Height(42), style.Margin(detailGap, 0, 8, 0)).Children(func() {
-		ui.Row().Style(style.Width(style.Fill), style.Height(42), style.Padding(0, navPadX), style.Gap(navGap), style.Align(style.Center)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(42), style.Padding(0, navPadX-tabPadX), style.Align(style.Center)).Children(func() {
 			for _, tab := range tabs {
 				tab := tab
 				on := tab == active
@@ -692,7 +703,7 @@ func (s *shell) detailNavStrip(d *detailState, active int) {
 					fg = colText
 					size = 15
 				}
-				item := ui.Row().Style(style.Height(42), style.Padding(0, 2), style.Align(style.Center), style.NoShrink(true)).
+				item := ui.Row().Style(style.Height(42), style.Padding(0, tabPadX), style.Align(style.Center), style.NoShrink(true)).
 					Role(ui.RoleButton).Label(label)
 				item.Children(func() {
 					txt := ui.Text(label).Style(style.FontSize(size), style.TextColor(fg), style.SingleLine(true))
@@ -703,27 +714,25 @@ func (s *shell) detailNavStrip(d *detailState, active int) {
 				item.OnClick(s.action(func() {
 					d.activeTab = tab
 					d.activeTabSet = true
-					if d.tabIndAnim != nil {
-						if x, ok := d.tabCenters[tab]; ok {
-							d.tabIndAnim.Set(x)
-						}
-					}
 				}))
 			}
 			ui.Box().Style(style.Grow(1), style.Basis(0))
 			if status != "" {
-				ui.Text(status).Style(style.FontSize(12), style.TextColor(colMuted), style.SingleLine(true), style.NoShrink(true))
+				ui.Text(status).Style(style.FontSize(12), style.TextColor(colMuted), style.SingleLine(true), style.NoShrink(true), style.Padding(0, tabPadX, 0, 0))
 			}
 		})
-		indBar := ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0), style.Height(4)).PassThrough(true)
-		ui.Effect(func() {
-			ind.Get()
-			indBar.Repaint()
-		})
-		indBar.Draw(func(paint *ui.Painter, r ui.Rect) {
-			cx := ind.Peek()
-			paint.Fill(ui.Rect{X: r.X + cx - 9, Y: r.Y, W: 18, H: 3}, colAccent, 1.5)
-		})
+		if ind != nil {
+			ui.Box().Style(
+				style.Position(style.Absolute), style.Left(-9), style.Bottom(1),
+				style.Width(18), style.Height(3), style.Radius(1.5), style.Background(colAccent),
+				ui.LivePose(ui.AnimatedPose{X: ind}),
+			).PassThrough(true)
+		} else {
+			ui.Box().Style(
+				style.Position(style.Absolute), style.Left(targetX-9), style.Bottom(1),
+				style.Width(18), style.Height(3), style.Radius(1.5), style.Background(colAccent),
+			).PassThrough(true)
+		}
 	})
 }
 
