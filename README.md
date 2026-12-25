@@ -51,9 +51,13 @@
 
 ### iPhone 与 iPad
 
-打开 [GitHub Releases](https://github.com/arixbit/xiaomu-mobile/releases)，展开所选版本的 **Assets（附件）**，找 `xiaomu-<版本>.ipa`。如果附件加载完整后没有这个文件，该版本就没有公开的 iPhone / iPad 安装包。普通用户无需编译。
+小幕不走 App Store，需要用自己的免费 Apple 账号签名安装，普通用户无需编译。推荐用 AltStore 或 SideStore 添加小幕的源地址，之后安装和更新都在里面完成，不用每次下载 IPA：
 
-小幕不走 App Store。下载未签名 IPA 后，建议用 Mac 或 Windows 电脑上的 Sideloadly 和自己的免费 Apple 账号签名安装。签名有效期为 7 天，请在到期前续签。详见 [首次安装、更新和免电脑方案的限制](docs/ios-sideload.md)。小幕真机安装、播放与续签待验证。
+```
+https://ai.arixbit.me/xiaomu/altstore.json
+```
+
+也可以到 [GitHub Releases](https://github.com/arixbit/xiaomu-mobile/releases) 展开所选版本的 **Assets（附件）**，下载 `xiaomu-<版本>.ipa`，用 Mac 或 Windows 电脑上的 Sideloadly 签名安装。如果附件加载完整后没有这个文件，该版本就没有公开的 iPhone / iPad 安装包。签名有效期为 7 天，请在到期前续签。详见 [首次安装、更新和免电脑方案的限制](docs/ios-sideload.md)。小幕真机安装、播放与续签待验证。
 
 ## 界面预览
 

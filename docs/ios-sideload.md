@@ -8,6 +8,23 @@
 
 小幕不走 App Store。未签名 IPA 不能点开直接安装，需要用自己的 Apple 账号签名。免费账号即可，无需购买开发者会员。[当前本地真机包](phase0.md)声明的最低系统版本为 **iOS 17.0**，各签名工具另有系统要求，小幕在真机上的安装、运行、播放、续签和升级仍待验证。下文依据各工具的公开说明整理。
 
+## AltStore / SideStore 源（推荐）
+
+已经装好 AltStore 或 SideStore 的话，这是最省事的办法：把小幕的源地址添加进去，以后安装和更新都在里面点一下就行，不用每次去下载 IPA。
+
+源地址：
+
+```
+https://ai.arixbit.me/xiaomu/altstore.json
+```
+
+1. 打开 AltStore 或 SideStore，进「Browse（浏览）」页，点左上角的源列表图标，再点「+」。
+2. 粘贴上面的源地址，添加成功后源列表里会出现「小幕 Xiaomu」。
+3. 点进这个源，找到「小幕」，点「FREE / 安装」，用自己的 Apple 账号签名安装。首次安装后若提示「未受信任的开发者」，按本文后面「信任签名账号」一节操作。
+4. 出新版时，AltStore / SideStore 的「My Apps」里会提示小幕有更新，点更新即可，不用重新下载 IPA。
+
+签名规则不变：免费账号签的包 7 天过期，到期前在 AltStore / SideStore 里点刷新续签，数据不会丢。还没有 AltStore / SideStore 的，先按下面「SideStore 常规安装」一节装好工具，再回来添加源；也可以直接用 Sideloadly 装 IPA。
+
 ## 有 Mac 或 Windows 电脑，优先用 Sideloadly
 
 1. **准备电脑。** 保留下载的 IPA，从 [Sideloadly 官网](https://sideloadly.io/) 获取对应系统版本。Windows 按官网要求准备网页版安装程序提供的桌面版 iTunes 和 iCloud，注意区分 Microsoft Store 版。
