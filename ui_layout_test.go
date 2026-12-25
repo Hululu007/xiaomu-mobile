@@ -61,8 +61,8 @@ func TestDetailPosterFadesAndFillsOneScreen(t *testing.T) {
 		t.Fatalf("poster should fade toward the page at the bottom and stay visible in the middle: low %v mid %v title %+v", low, mid, title)
 	}
 	viewport := float32(844 - 24)
-	if last.Y < title.Y || last.Y+last.H > viewport || viewport-(last.Y+last.H) > 24 {
-		t.Fatalf("collapsed detail should fill one screen, last row %+v viewport %.0f", last, viewport)
+	if last.Y < title.Y || last.Y+last.H > viewport {
+		t.Fatalf("detail movie sources and lines should fit inside the first screen, last row %+v viewport %.0f", last, viewport)
 	}
 }
 
@@ -238,8 +238,7 @@ func TestDetailShowsSourceLinesAndEpisodesOnFirstScreen(t *testing.T) {
 	var end float32
 	for _, labels := range [][]string{
 		{"示例影片"}, {"▶ 播放第1集"}, {"简介", "追剧"}, {"示例简介"},
-		{"选集"}, {"1", "2"}, {"可选源"},
-		{"示例源 A", "示例源 B"}, {"线路一", "线路二", "线路三"},
+		{"选集", "片源"}, {"1", "2"},
 	} {
 		rowEnd := end
 		for _, label := range labels {
@@ -251,8 +250,20 @@ func TestDetailShowsSourceLinesAndEpisodesOnFirstScreen(t *testing.T) {
 		}
 		end = rowEnd
 	}
+	if tt.HasText("全部 ›") {
+		t.Fatal("detail page should not render 全部 › toggles")
+	}
+	if err := tt.Click("片源"); err != nil {
+		t.Fatalf("switch to 片源 tab: %v", err)
+	}
+	if !tt.HasText("示例源 A") || !tt.HasText("示例源 B") || !tt.HasText("线路二") {
+		t.Fatal("片源 tab should display sources and lines directly")
+	}
 	if err := tt.Click("线路二"); err != nil || s.detail.lineIdx != 1 {
-		t.Fatalf("line should be selectable on the first screen: %v", err)
+		t.Fatalf("line should be selectable in 片源 tab: %v", err)
+	}
+	if err := tt.Click("选集"); err != nil {
+		t.Fatalf("switch back to 选集 tab: %v", err)
 	}
 	if err := tt.Click("2"); err != nil {
 		t.Fatal(err)
@@ -459,19 +470,13 @@ func TestDetailSourceStripScrollsThroughFourteenSources(t *testing.T) {
 	if !ok || first.W == 0 || first.H == 0 {
 		t.Fatalf("the first source should be visible: %+v", first)
 	}
-	if last, ok := tt.Find("示例源 14"); ok && last.W > 0 && last.X < 304 {
-		t.Fatalf("the last source should start outside the viewport: %+v", last)
+	if last, ok := tt.Find("示例源 14"); ok && last.Y+last.H <= 544 {
+		t.Fatalf("the last source should start below the fold: %+v", last)
 	}
-	y := first.Y + first.H/2
-	for range 10 {
-		tt.FingerDown(ui.Point{X: 285, Y: y})
-		tt.FingerMove(ui.Point{X: 188, Y: y})
-		tt.FingerMove(ui.Point{X: 70, Y: y})
-		tt.FingerUp(ui.Point{X: 70, Y: y})
-	}
+	tt.Scroll(ui.Point{X: 160, Y: 400}, 0, 1200)
 	last, ok := tt.Find("示例源 14")
-	if !ok || last.W <= 0 || last.Y != first.Y || last.X+last.W > 304 || s.detail.srcIdx != 0 {
-		t.Fatalf("horizontal swipes should reveal the last source without selecting one: %+v", last)
+	if !ok || last.W <= 0 || last.Y < 42 || last.Y+last.H > 544 || s.detail.srcIdx != 0 {
+		t.Fatalf("vertical scrolling should reveal the last source without selecting one: %+v", last)
 	}
 }
 
@@ -600,16 +605,16 @@ func TestDetailEpisodeStripFitsFiveAndFollowsResume(t *testing.T) {
 		},
 	}
 	tt := ui.NewTester(s.view, 390, 844)
+	tt.Scroll(ui.Point{X: 195, Y: 600}, 0, 400)
 	current, ok := tt.Find("20")
 	if !ok || current.X < 16 || current.X+current.W > 374 {
-		t.Fatalf("the resumed episode should sit inside the five-wide row: %+v", current)
+		t.Fatalf("the resumed episode should sit inside the five-column grid: %+v", current)
 	}
-	if first, found := tt.Find("1"); found && first.X+first.W > 16 && first.W > 0 {
-		t.Fatalf("episode 1 should have scrolled out of the resumed row: %+v", first)
+	if !tt.HasText("1–20") || !tt.HasText("21–24") {
+		t.Fatal("over-20-episode detail should expose range selectors 1–20 and 21–24")
 	}
-	sixth, found := tt.Find("6")
-	if found && sixth.W > 0 && sixth.X < 374 && sixth.X+sixth.W > 16 {
-		t.Fatalf("a sixth square should not peek into the row: %+v", sixth)
+	if tt.HasExactText("21") {
+		t.Fatal("episodes from page 2 should stay behind the 21–24 range tab")
 	}
 	img := tt.Image()
 	x := int(current.X + current.W/2)

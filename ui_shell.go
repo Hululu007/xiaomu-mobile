@@ -263,8 +263,6 @@ func (s *shell) goBack() {
 		s.mediaBack()
 	case s.scan != nil:
 		s.closeScan()
-	case s.detail != nil && s.detail.epsOpen:
-		s.detail.epsOpen = false
 	case s.detail != nil:
 		s.closeDetail()
 	case s.search.open:

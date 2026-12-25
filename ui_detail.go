@@ -35,6 +35,11 @@ type detailSource struct {
 
 const detailEpisodeDoubleTapDelay = 300 * time.Millisecond
 
+const (
+	detailTabEpisodes = iota
+	detailTabSources
+)
+
 type detailState struct {
 	sources []detailSource
 	srcIdx  int
@@ -49,14 +54,17 @@ type detailState struct {
 	findingSources bool
 	findCancel     context.CancelFunc
 
-	lineIdx    int
-	epIdx      int
-	epsOpen    bool
-	srcOpen    bool
-	lineOpen   bool
-	synOpen    bool
-	epRevealed int
-	epTappedAt time.Time
+	lineIdx      int
+	epIdx        int
+	synOpen      bool
+	activeTab    int
+	activeTabSet bool
+	tabIndAnim   *ui.Animated
+	tabIndKey    string
+	tabCenters   map[int]float32
+	epRangePage  int
+	epRangeSet   bool
+	epTappedAt   time.Time
 
 	fav       bool
 	favLoaded bool
@@ -65,8 +73,8 @@ type detailState struct {
 	resume    store.History
 	hasResume bool
 
-	scroll, epScroll *ui.ScrollState
-	cancel           context.CancelFunc
+	scroll *ui.ScrollState
+	cancel context.CancelFunc
 }
 
 // openDetail opens the detail page on sources[idx] (the tapped
@@ -194,7 +202,7 @@ func (s *shell) loadDetail(d *detailState, keepEpisode string) {
 					d.epIdx = ei
 				}
 			}
-			d.epRevealed = -1
+			d.epRangeSet = false
 			s.loadDetailFavorite(d)
 		})
 	})
@@ -445,10 +453,12 @@ func (s *shell) detailBody(d *detailState) {
 	}
 	if d.loading {
 		detailEpisodeSkeleton()
-	} else {
-		s.episodesSection(d)
+		if len(d.sources) > 0 || d.findingSources {
+			s.detailSourcesBlock(d, true)
+		}
+		return
 	}
-	s.sourcesSection(d)
+	s.detailLowerSection(d)
 }
 
 // detailLoadingStack mirrors the collapsed page while the title or
@@ -469,13 +479,11 @@ func (s *shell) detailLoadingStack(d *detailState) {
 		ui.Box().Style(style.Width(72), style.Height(12), style.Radius(4), style.Background(colPlaceholder))
 	})
 	detailEpisodeSkeleton()
-	s.sourcesSection(d)
+	s.detailSourcesBlock(d, true)
 }
 
 func detailEpisodeSkeleton() {
-	detailSectionRow("选集", detailGap, func() {
-		ui.Box().Style(style.Width(48), style.Height(12), style.Radius(4), style.Background(colPlaceholder))
-	})
+	detailSectionRow("选集", detailGap, nil)
 	ui.Row().Style(style.Width(style.Fill), style.Height(detailChipH), style.Gap(8), style.Padding(0, 16)).Children(func() {
 		skelChoiceChips(4, 62, detailChipH, 12)
 	})
@@ -584,25 +592,176 @@ func (s *shell) finishDetailFavorite(key string, write *detailFavoriteWrite, att
 	return false
 }
 
-// episodesSection renders 选集. Short labels stay five equal chips.
-// Longer labels widen to their text and scroll sideways; 全部 puts
-// those titles on separate rows.
+// detailLowerSection renders everything below the synopsis:
+// multi-episode titles use a flat 选集 · 片源 tab strip (no 全部 ›);
+// single-episode titles skip 选集 and show 片源 directly.
+func (s *shell) detailLowerSection(d *detailState) {
+	eps := d.currentEpisodes()
+	multiEp := len(eps) > 1
+	hasSources := len(d.sources) > 0 || len(d.detail.Sources) > 1 || d.findingSources
+
+	if !multiEp {
+		if hasSources {
+			s.detailSourcesBlock(d, true)
+		}
+		return
+	}
+	if !hasSources {
+		detailSectionRow("选集", detailGap, nil)
+		s.episodesSection(d)
+		return
+	}
+
+	active := detailTabEpisodes
+	if d.activeTabSet && (d.activeTab == detailTabEpisodes || d.activeTab == detailTabSources) {
+		active = d.activeTab
+	}
+	s.detailNavStrip(d, active)
+	if active == detailTabSources {
+		s.detailSourcesBlock(d, false)
+	} else {
+		s.episodesSection(d)
+	}
+}
+
+func (s *shell) detailNavStrip(d *detailState, active int) {
+	c := ui.Current()
+	const navPadX, navGap float32 = 16, 24
+	tabs := []int{detailTabEpisodes, detailTabSources}
+	srcMeta := ""
+	if d.findingSources && len(d.sources) == 0 {
+		srcMeta = "查找中"
+	}
+	if d.tabCenters == nil {
+		d.tabCenters = make(map[int]float32, len(tabs))
+	}
+	var sigBuf strings.Builder
+	cursor := navPadX
+	for i, tab := range tabs {
+		if i > 0 {
+			cursor += navGap
+		}
+		label := "选集"
+		if tab == detailTabSources {
+			label = "片源"
+		}
+		w := c.ShapeText(label, style.Of(style.FontSize(15), style.FontWeight(style.Bold)), 0).Width + 4
+		if tab == detailTabSources && srcMeta != "" {
+			w += 5 + c.ShapeText(srcMeta, style.Of(style.FontSize(11.5), style.FontWeight(style.Bold)), 0).Width
+		}
+		d.tabCenters[tab] = cursor + w/2
+		cursor += w
+		fmt.Fprintf(&sigBuf, "%d:%.0f|", tab, w)
+	}
+	sig := sigBuf.String()
+	targetX := d.tabCenters[active]
+	if d.tabIndAnim == nil || d.tabIndKey != sig {
+		d.tabIndKey = sig
+		d.tabIndAnim = ui.NewAnimated(targetX, ui.Animation{Spring: ui.SpringOptions{Stiffness: 240, Damping: 22}})
+	}
+	ind := d.tabIndAnim
+
+	ui.Box().Style(style.Width(style.Fill), style.Height(42), style.Margin(detailGap, 0, 8, 0)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(42), style.Padding(0, navPadX), style.Gap(navGap), style.Align(style.Center)).Children(func() {
+			for _, tab := range tabs {
+				tab := tab
+				on := tab == active
+				label := "选集"
+				if tab == detailTabSources {
+					label = "片源"
+				}
+				fg := colMuted
+				size := float32(14.5)
+				if on {
+					fg = colText
+					size = 15
+				}
+				item := ui.Row().Style(style.Height(42), style.Padding(0, 2), style.Align(style.Center), style.Gap(5), style.NoShrink(true)).
+					Role(ui.RoleButton).Label(label)
+				item.Children(func() {
+					txt := ui.Text(label).Style(style.FontSize(size), style.TextColor(fg), style.SingleLine(true))
+					if on {
+						txt.Style(style.FontWeight(style.Bold))
+					}
+					if tab == detailTabSources && srcMeta != "" {
+						metaFG := colFaint
+						if on {
+							metaFG = colMuted
+						}
+						ui.Text(srcMeta).Style(style.FontSize(11.5), style.FontWeight(style.Bold), style.TextColor(metaFG), style.SingleLine(true), style.NoShrink(true))
+					}
+				})
+				item.OnClick(s.action(func() {
+					d.activeTab = tab
+					d.activeTabSet = true
+					if d.tabIndAnim != nil {
+						if x, ok := d.tabCenters[tab]; ok {
+							d.tabIndAnim.Set(x)
+						}
+					}
+				}))
+			}
+		})
+		indBar := ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0), style.Height(4)).PassThrough(true)
+		ui.Effect(func() {
+			ind.Get()
+			indBar.Repaint()
+		})
+		indBar.Draw(func(paint *ui.Painter, r ui.Rect) {
+			cx := ind.Peek()
+			paint.Fill(ui.Rect{X: r.X + cx - 9, Y: r.Y, W: 18, H: 3}, colAccent, 1.5)
+		})
+	})
+}
+
+// episodesSection renders flat 选集 directly (5-column grid + 20-episode
+// range selector when >20, or left-aligned full rows for long/dated labels).
 func (s *shell) episodesSection(d *detailState) {
 	c := ui.Current()
 	eps := d.currentEpisodes()
-	detailSectionRow("选集", detailGap, func() {
-		ui.Text(toggleLabel(d.epsOpen)).Style(style.FontSize(12.5), style.TextColor(colMuted)).OnClick(s.action(func() {
-			d.epsOpen = !d.epsOpen
-			d.epTappedAt = time.Time{}
-		}))
-	})
 	if len(eps) == 0 {
 		ui.Text("这个源没有剧集").Style(style.FontSize(13), style.TextColor(colMuted), style.Padding(8, 16))
 		return
 	}
-	showEpisodeChoices(episodeNames(eps), d.epIdx, d.epsOpen, keepScroll(&d.epScroll), &d.epRevealed, portraitEpisodeRowWidth(), 16, false, func(i int) {
+	start, end := 0, len(eps)
+	if len(eps) > portraitEpisodeRangeSize {
+		pages := (len(eps) + portraitEpisodeRangeSize - 1) / portraitEpisodeRangeSize
+		if !d.epRangeSet {
+			d.epRangePage = d.epIdx / portraitEpisodeRangeSize
+		}
+		if d.epRangePage < 0 {
+			d.epRangePage = 0
+		}
+		if d.epRangePage >= pages {
+			d.epRangePage = pages - 1
+		}
+		ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Width(style.Fill), style.Gap(18), style.Padding(0, 16, 10, 16)).Children(func() {
+			for page := range pages {
+				page := page
+				from := page*portraitEpisodeRangeSize + 1
+				to := min((page+1)*portraitEpisodeRangeSize, len(eps))
+				label := fmt.Sprintf("%d–%d", from, to)
+				fg := colFaint
+				if page == d.epRangePage {
+					fg = colAccentLt
+				}
+				ui.Text(label).Style(style.FontSize(12.5), style.FontWeight(style.Bold), style.TextColor(fg), style.Padding(4, 0), style.NoShrink(true)).
+					Role(ui.RoleButton).OnClick(s.action(func() {
+					d.epRangePage = page
+					d.epRangeSet = true
+				}))
+			}
+		})
+		start = d.epRangePage * portraitEpisodeRangeSize
+		end = min(start+portraitEpisodeRangeSize, len(eps))
+	}
+	selected := -1
+	if d.epIdx >= start && d.epIdx < end {
+		selected = d.epIdx - start
+	}
+	showEpisodeChoices(episodeNames(eps[start:end]), selected, true, nil, nil, portraitEpisodeRowWidth(), 16, false, func(i int) {
 		defer s.refresh()
-		if d.pickEpisode(i, c.Now()) {
+		if d.pickEpisode(start+i, c.Now()) {
 			s.openPlayerFromDetail(d)
 		}
 	})
@@ -612,10 +771,6 @@ func (s *shell) episodesSection(d *detailState) {
 func (d *detailState) pickEpisode(index int, now time.Time) bool {
 	double := index == d.epIdx && !d.epTappedAt.IsZero() && now.Sub(d.epTappedAt) <= detailEpisodeDoubleTapDelay
 	d.epIdx = index
-	if !d.epsOpen {
-		// The tapped chip is already visible. Keep it under the finger.
-		d.epRevealed = index
-	}
 	if double {
 		d.epTappedAt = time.Time{}
 	} else {
@@ -624,10 +779,12 @@ func (d *detailState) pickEpisode(index int, now time.Time) bool {
 	return double
 }
 
-// sourcesSection renders 可选源: latency on each chip, a horizontal
-// row that expands in place, and a 线路 row only when the chosen
-// source has more than one line.
 func (s *shell) sourcesSection(d *detailState) {
+	s.detailSourcesBlock(d, true)
+}
+
+// detailSourcesBlock renders a flat vertical list of sources with 线路 chips underneath (no 全部 ›).
+func (s *shell) detailSourcesBlock(d *detailState, showHeading bool) {
 	waitingForSources := d.findingSources && len(d.sources) == 0
 	status := ""
 	switch {
@@ -640,37 +797,65 @@ func (s *shell) sourcesSection(d *detailState) {
 	case d.findingSources:
 		status = fmt.Sprintf("已找到 %d 个源", len(d.sources))
 	}
-	detailSectionRow("可选源", detailGap, func() {
-		if status != "" {
-			ui.Text(status).Style(style.FontSize(12), style.TextColor(colMuted))
-			return
-		}
-		ui.Text(toggleLabel(d.srcOpen)).Style(style.FontSize(12.5), style.TextColor(colMuted)).OnClick(s.action(func() {
-			d.srcOpen = !d.srcOpen
-		}))
-	})
+	if showHeading {
+		detailSectionRow("片源", detailGap, func() {
+			if status != "" {
+				ui.Text(status).Style(style.FontSize(12), style.TextColor(colMuted))
+			}
+		})
+	} else if status != "" {
+		ui.Text(status).Style(style.FontSize(12), style.TextColor(colMuted), style.Padding(0, 16, 8, 16))
+	}
 	if waitingForSources {
 		ui.Row().Style(style.Width(style.Fill), style.Height(detailChipH), style.Gap(8), style.Padding(0, 16)).Children(func() {
 			skelChoiceChips(3, 72, detailChipH, 999)
 		})
 	} else if len(d.sources) > 0 {
-		expandableChipStrip(d.srcOpen, detailChipH, 0, func() {
+		ui.Column().Style(style.Width(style.Fill), style.Padding(0, 16)).Children(func() {
 			for i, src := range d.sources {
-				label := src.label
-				if ms := latencyText(src.latency); ms != "" {
-					label += " " + ms
+				i, src := i, src
+				selected := i == d.srcIdx
+				nameColor := colText
+				switch {
+				case selected:
+					nameColor = colAccentLt
+				case src.degraded:
+					nameColor = colMuted
 				}
-				if src.degraded {
-					label += " · 连续失败"
+				row := ui.Row().Key(i).Style(
+					style.Width(style.Fill), style.MinHeight(46),
+					style.Padding(9, 2), style.Gap(10), style.Align(style.Center),
+				)
+				if i < len(d.sources)-1 {
+					row.Style(style.BorderColor(colLineSoft), style.BorderWidth(0, 0, 1, 0))
 				}
-				chip(label, i == d.srcIdx).Style(style.Height(detailChipH)).OnClick(s.action(func() {
+				row.Children(func() {
+					ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(8), style.Align(style.Center)).Children(func() {
+						nameText := ui.Text(src.label).Style(style.FontSize(14), style.TextColor(nameColor), style.Shrink(1), style.MinWidth(0), style.SingleLine(true), style.MaxLines(1))
+						if selected {
+							nameText.Style(style.FontWeight(style.Bold))
+						}
+						if src.degraded {
+							ui.Text("连续失败").Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(colAccentLt), style.NoShrink(true))
+						} else if src.preferred {
+							ui.Text("上次可用").Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(colOK), style.NoShrink(true))
+						}
+					})
+					if ms := latencyText(src.latency); ms != "" {
+						msColor := colFaint
+						if selected {
+							msColor = colAccentLt
+						}
+						ui.Text(ms).Style(style.FontSize(12), style.TextColor(msColor), style.NoShrink(true))
+					}
+				})
+				row.OnClick(s.action(func() {
 					if i != d.srcIdx {
 						keep := ""
 						if ep, ok := d.currentEpisode(); ok {
 							keep = ep.Name
 						}
 						d.srcIdx = i
-						d.lineOpen = false
 						s.loadDetail(d, keep)
 					}
 				}))
@@ -684,15 +869,14 @@ func (s *shell) sourcesSection(d *detailState) {
 	if len(d.detail.Sources) <= 1 {
 		return
 	}
-	ui.Row().Style(style.Width(style.Fill), style.Height(detailLineHeadH), style.Margin(detailLineGap, 0, 0, 0), style.Padding(0, 16), style.Align(style.Center)).Children(func() {
-		ui.Text("线路").Style(style.FontSize(12), style.TextColor(colMuted))
-		ui.Box().Style(style.Grow(1), style.Basis(0))
-		ui.Text(toggleLabel(d.lineOpen)).Style(style.FontSize(12.5), style.TextColor(colMuted)).OnClick(s.action(func() {
-			d.lineOpen = !d.lineOpen
-		}))
-	})
-	expandableChipStrip(d.lineOpen, detailChipH, 0, func() {
+	topPad := float32(16)
+	if len(d.sources) == 0 {
+		topPad = 2
+	}
+	ui.Text("线路").Style(style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(colFaint), style.Padding(topPad, 16, 8, 16))
+	ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(8), style.Padding(0, 16)).Children(func() {
 		for i, line := range d.detail.Sources {
+			i, line := i, line
 			chip(line.Name, i == d.lineIdx).Style(style.Height(detailChipH)).OnClick(s.action(func() {
 				if i != d.lineIdx {
 					keep := ""
@@ -705,7 +889,7 @@ func (s *shell) sourcesSection(d *detailState) {
 					if ei := episodeIndexByName(d.currentEpisodes(), keep); ei >= 0 {
 						d.epIdx = ei
 					}
-					d.epRevealed = -1
+					d.epRangeSet = false
 				}
 			}))
 		}
@@ -715,8 +899,6 @@ func (s *shell) sourcesSection(d *detailState) {
 func detailLineSkeleton() {
 	ui.Row().Style(style.Width(style.Fill), style.Height(detailLineHeadH), style.Margin(detailLineGap, 0, 0, 0), style.Padding(0, 16), style.Align(style.Center)).Children(func() {
 		ui.Text("线路").Style(style.FontSize(12), style.TextColor(colMuted))
-		ui.Box().Style(style.Grow(1), style.Basis(0))
-		ui.Box().Style(style.Width(48), style.Height(12), style.Radius(4), style.Background(colPlaceholder))
 	})
 	ui.Row().Style(style.Width(style.Fill), style.Height(detailChipH), style.Gap(8), style.Padding(0, 16)).Children(func() {
 		skelChoiceChips(3, 64, detailChipH, 999)

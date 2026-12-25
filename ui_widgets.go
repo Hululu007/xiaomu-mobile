@@ -156,25 +156,6 @@ func ghostButton(label string) ui.Element {
 	return ui.Text(label).Style(style.FontSize(15), style.TextColor(colText), style.Background(colFlat2), style.BorderWidth(1), style.BorderColor(colLine), style.Radius(999), style.Padding(13, 16), style.Width(style.Fill), style.TextAlign(style.Center))
 }
 
-func toggleLabel(open bool) string {
-	if open {
-		return "收起 ›"
-	}
-	return "全部 ›"
-}
-
-func expandableChipStrip(open bool, height, padV float32, choices func()) {
-	if open {
-		ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(8), style.Padding(padV, 16, 0, 16)).Children(choices)
-		return
-	}
-	row := ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Width(style.Fill), style.Gap(8), style.Padding(padV, 16))
-	if height > 0 {
-		row.Style(style.Height(height))
-	}
-	row.Children(choices)
-}
-
 func (s *shell) retryBlock(msg string, padV, padH float32, onRetry func()) {
 	ui.Column().Style(style.Padding(padV, padH), style.Gap(10)).Children(func() {
 		ui.Text(msg).Style(style.FontSize(14), style.TextColor(colMuted))
