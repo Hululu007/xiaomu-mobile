@@ -173,16 +173,7 @@ func TestDetailAndPlayerShareModalFlow(t *testing.T) {
 		t.Fatal("system back should close only the share modal")
 	}
 
-	// 2. Player page exposes share button for VOD, hides it for live TV.
-	allowPlayerFetch := make(chan struct{})
-	s.fetchSharePoster = func(ctx context.Context, _ string) (image.Image, error) {
-		select {
-		case <-allowPlayerFetch:
-			return poster, nil
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
+	// 2. Neither portrait nor landscape player shows a share button.
 	s.detail = nil
 	s.player = &playerState{
 		title:  "星海漫游记",
@@ -192,17 +183,13 @@ func TestDetailAndPlayerShareModalFlow(t *testing.T) {
 	}
 	s.refresh()
 	tt.Frame()
-	if err := tt.Click("分享"); err != nil {
-		t.Fatalf("player Click 分享: %v", err)
-	}
-	if !s.share.open || s.share.episode != "第 2 集" {
-		t.Fatalf("player share should capture 第 2 集, got open=%v ep=%q", s.share.open, s.share.episode)
-	}
-	s.closeShareDialog()
-	s.player.live = true
-	s.refresh()
-	tt.Frame()
 	if _, ok := tt.Find("分享"); ok {
-		t.Fatal("live TV playback should not show share button")
+		t.Fatal("portrait player should not show share button")
+	}
+	s.player.fullscreen = true
+	s.refresh()
+	tt.Resize(844, 390)
+	if _, ok := tt.Find("分享"); ok {
+		t.Fatal("landscape fullscreen player should not show share button")
 	}
 }

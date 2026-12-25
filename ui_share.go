@@ -25,7 +25,6 @@ import (
 
 	"github.com/arixbit/xiaomu-mobile/internal/catalog"
 	"github.com/arixbit/xiaomu-mobile/internal/logging"
-	"github.com/arixbit/xiaomu-mobile/internal/mediaserver"
 )
 
 const (
@@ -142,19 +141,6 @@ func detailShareEpisodeLabel(d *detailState) string {
 	return label
 }
 
-func playerShareEpisodeLabel(p *playerState) string {
-	if p == nil || p.live {
-		return ""
-	}
-	if !detailIsMultiEpisode(p.detail) {
-		return ""
-	}
-	if ep, ok := p.currentEpisode(); ok {
-		return formatShareEpisode(ep.Name)
-	}
-	return ""
-}
-
 func shareCircleControl(size float32, label string) ui.Element {
 	btn := ui.Column().Style(
 		style.Width(size), style.Height(size), style.NoShrink(true),
@@ -186,30 +172,6 @@ func (s *shell) openDetailShare() {
 		pic = strings.TrimSpace(d.coverHint)
 	}
 	s.openShareCard(title, pic, detailShareEpisodeLabel(d), nil)
-}
-
-func (s *shell) openPlayerShare() {
-	p := s.player
-	if p == nil || p.live {
-		return
-	}
-	title := strings.TrimSpace(p.title)
-	if title == "" {
-		return
-	}
-	pic := strings.TrimSpace(p.pic)
-	if pic == "" {
-		pic = strings.TrimSpace(p.detail.Pic)
-	}
-	var authFetch func(context.Context) ([]byte, error)
-	if p.mediaSession != nil && pic != "" {
-		sess := *p.mediaSession
-		raw := pic
-		authFetch = func(ctx context.Context) ([]byte, error) {
-			return mediaserver.Artwork(ctx, sess, raw, posterBodyLimit)
-		}
-	}
-	s.openShareCard(title, pic, playerShareEpisodeLabel(p), authFetch)
 }
 
 func (s *shell) openShareCard(title, picURL, episode string, customFetch func(context.Context) ([]byte, error)) {
