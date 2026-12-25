@@ -605,7 +605,7 @@ func TestLandscapePlayerButtonsShowPressFeedback(t *testing.T) {
 
 func TestDetailEpisodeStripFitsFiveAndFollowsResume(t *testing.T) {
 	s := fakeShell()
-	eps := make([]catalog.Episode, 24)
+	eps := make([]catalog.Episode, 60)
 	for i := range eps {
 		eps[i].Name = fmt.Sprintf("第%d集", i+1)
 	}
@@ -622,11 +622,11 @@ func TestDetailEpisodeStripFitsFiveAndFollowsResume(t *testing.T) {
 	if !ok || current.X < 16 || current.X+current.W > 374 {
 		t.Fatalf("the resumed episode should sit inside the five-column grid: %+v", current)
 	}
-	if !tt.HasText("1–20") || !tt.HasText("21–24") {
-		t.Fatal("over-20-episode detail should expose range selectors 1–20 and 21–24")
+	if !tt.HasText("1–50") || !tt.HasText("51–60") {
+		t.Fatal("over-50-episode detail should expose range selectors 1–50 and 51–60")
 	}
-	if tt.HasExactText("21") {
-		t.Fatal("episodes from page 2 should stay behind the 21–24 range tab")
+	if tt.HasExactText("51") {
+		t.Fatal("episodes from page 2 should stay behind the 51–60 range tab")
 	}
 	img := tt.Image()
 	x := int(current.X + current.W/2)

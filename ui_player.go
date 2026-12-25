@@ -1935,7 +1935,7 @@ func (s *shell) portraitPane(p *playerState, active int) {
 	}
 }
 
-const portraitEpisodeRangeSize = 20
+const portraitEpisodeRangeSize = 50
 
 func (s *shell) portraitEpisodesPane(p *playerState) {
 	line, _ := p.currentLine()
