@@ -654,6 +654,10 @@ func TestPortraitDanmakuSheetLayoutAndDismissal(t *testing.T) {
 	s.svc = app.NewService(nil)
 	tt := ui.NewTester(s.view, 320, 880)
 	tt.SetInsets(48, 0, 34, 0)
+	// Default tab on a multi-episode title is 选集, flat-laid directly without 全部 ›.
+	if !tt.HasText("1") || !tt.HasText("10") || tt.HasText("全部 ›") {
+		t.Fatal("multi-episode portrait player should flat-lay episodes without 全部 ›")
+	}
 	open := func() {
 		t.Helper()
 		if err := tt.Click("弹幕设置"); err != nil {
@@ -661,35 +665,20 @@ func TestPortraitDanmakuSheetLayoutAndDismissal(t *testing.T) {
 		}
 		tt.Advance(320 * time.Millisecond)
 	}
-	before, _ := tt.Find("1")
 	open()
-	first, firstOK := tt.Find("1")
-	heading, headingOK := tt.Find("弹幕匹配")
-	if !firstOK || !headingOK || first != before || first.Y+first.H >= heading.Y ||
-		!tt.HasText("示例影片") || tt.HasText("可选源") || tt.HasText("线路一") {
-		t.Fatalf("the panel should replace sources and lines below the unchanged episode strip: first %+v, heading %+v", first, heading)
-	}
-	if err := tt.Click("全部 ›"); err != nil {
-		t.Fatal(err)
-	}
-	last, lastOK := tt.Find("10")
-	heading, headingOK = tt.Find("弹幕匹配")
-	if !lastOK || !headingOK || last.Y+last.H >= heading.Y {
-		t.Fatalf("the panel should follow the last expanded row of episodes: last %+v, heading %+v", last, heading)
-	}
-	if err := tt.Click("收起 ›"); err != nil {
-		t.Fatal(err)
+	if !tt.HasText("示例影片") || tt.HasText("示例源 A") || tt.HasText("线路一") {
+		t.Fatal("弹幕 tab should replace episodes and sources below the nav strip")
 	}
 	if tt.Focused("片名") || tt.Focused("集数") {
-		t.Fatal("opening the sheet should leave the search fields unfocused")
+		t.Fatal("opening the danmaku tab should leave the search fields unfocused")
 	}
 	prevY := float32(48)
 	for _, label := range []string{
-		"关闭弹幕", "自动匹配中…", "片名", "B站", "稀疏", "大", "不透明度", "0.0s", "防挡字幕",
+		"自动匹配中…", "片名", "B站", "稀疏", "大", "不透明度", "0.0s", "防挡字幕",
 	} {
 		r, ok := tt.Find(label)
 		if !ok || r.Y < prevY || r.Y+r.H > 880-34 || r.X < 16 || r.X+r.W > 320-16 {
-			t.Fatalf("%q should be inside the sheet in prototype order, after %.1f: %+v", label, prevY, r)
+			t.Fatalf("%q should be inside the danmaku pane in order, after %.1f: %+v", label, prevY, r)
 		}
 		prevY = r.Y
 	}
@@ -697,7 +686,7 @@ func TestPortraitDanmakuSheetLayoutAndDismissal(t *testing.T) {
 		t.Fatal(err)
 	}
 	if s.player.dmPrefs.Density != "high" || s.player.panel != panelDanmaku {
-		t.Fatal("choosing a density should apply it and leave the sheet open")
+		t.Fatal("choosing a density should apply it and leave the danmaku tab open")
 	}
 	if err := tt.Click("片名"); err != nil || !tt.Focused("片名") {
 		t.Fatalf("tapping the title field should focus it: %v", err)
@@ -708,24 +697,22 @@ func TestPortraitDanmakuSheetLayoutAndDismissal(t *testing.T) {
 		t.Fatalf("manual search should stay above the keyboard: %+v", r)
 	}
 	tt.SetInsets(48, 0, 34, 0)
-	if err := tt.Click("关闭弹幕"); err != nil || s.player.panel != panelNone {
-		t.Fatalf("close button did not dismiss the sheet: %v", err)
+	if err := tt.Click("片源"); err != nil || s.player.panel != panelNone {
+		t.Fatalf("switching to 片源 tab should leave danmaku: %v", err)
 	}
-	if !tt.HasText("可选源") || !tt.HasText("线路一") || tt.HasText("弹幕匹配") {
-		t.Fatal("dismissing the panel should restore the sources and lines")
+	srcA, okA := tt.Find("示例源 A")
+	line1, okLine := tt.Find("线路一")
+	if !okA || !okLine || srcA.Y >= line1.Y {
+		t.Fatalf("片源 tab should place sources above lines: srcA=%+v line1=%+v", srcA, line1)
 	}
 	open()
 	tt.ClickAt(ui.Point{X: 160, Y: 60})
 	if s.player.panel != panelDanmaku {
-		t.Fatal("the settings sit on the page, so a tap on the picture should leave them open")
+		t.Fatal("tapping the picture should leave the danmaku tab selected")
 	}
-	if err := tt.Click("关闭弹幕"); err != nil || s.player.panel != panelNone {
-		t.Fatal(err)
-	}
-	open()
 	tt.Key(0, ui.KeyBack)
 	if s.player.panel != panelNone {
-		t.Fatal("system back did not dismiss the sheet")
+		t.Fatal("system back did not dismiss the danmaku tab")
 	}
 }
 

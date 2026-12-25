@@ -323,42 +323,102 @@ func outroChipLabel(sec float64) string {
 	return "设片尾"
 }
 
-// playerSkipControls renders the one-tap intro/outro controls below episodes in portrait mode.
-func (s *shell) playerSkipControls(p *playerState) {
+// portraitSkipPane renders the clean v8 intro/outro skip pane in portrait mode.
+func (s *shell) portraitSkipPane(p *playerState) {
 	if p.live {
 		return
 	}
-	ui.Row().Style(style.Width(style.Fill), style.Padding(14, 16, 8, 16), style.Align(style.Center)).Children(func() {
-		ui.Text("片头片尾").Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(colText))
-		ui.Box().Style(style.Grow(1), style.Basis(0))
-		if p.hasSkipMarkers() {
-			status := "已关闭"
-			if p.skipActive() {
-				status = "自动跳过"
+	dur := p.vp.Duration.Seconds()
+	pos := p.vp.Position.Seconds()
+	introFrac, outroFrac, nowFrac := 0.0, 0.0, 0.0
+	if dur > 0 {
+		introFrac = min(0.45, max(0, p.skipMarker.IntroSec/dur))
+		outroFrac = min(0.45, max(0, p.skipMarker.OutroSec/dur))
+		nowFrac = min(0.99, max(0, pos/dur))
+	}
+	ui.Column().Style(style.Width(style.Fill), style.Padding(4, 16, 12, 16), style.Gap(12)).Children(func() {
+		// Minimal 4pt timeline track showing intro/outro intervals and current position.
+		ui.Box().Style(style.Width(style.Fill), style.Height(6)).Draw(func(paint *ui.Painter, r ui.Rect) {
+			y := r.Y + (r.H-4)/2
+			paint.Fill(ui.Rect{X: r.X, Y: y, W: r.W, H: 4}, style.RGBA(255, 255, 255, 0.12), 2)
+			if introFrac > 0 {
+				paint.Fill(ui.Rect{X: r.X, Y: y, W: r.W * float32(introFrac), H: 4}, colAccent, 2)
 			}
-			ui.Text(status).Style(style.FontSize(11), style.TextColor(colMuted))
+			if outroFrac > 0 {
+				w := r.W * float32(outroFrac)
+				paint.Fill(ui.Rect{X: r.X + r.W - w, Y: y, W: w, H: 4}, colGold, 2)
+			}
+			if dur > 0 {
+				paint.Fill(ui.Rect{X: r.X + r.W*float32(nowFrac) - 1.5, Y: r.Y, W: 3, H: r.H}, style.RGB(255, 255, 255), 1.5)
+			}
+		})
+		introMeta := "片头 未设"
+		if p.skipMarker.IntroSec > 0 {
+			introMeta = "片头 " + formatClock(time.Duration(p.skipMarker.IntroSec)*time.Second)
 		}
-	})
-	ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(8), style.Padding(0, 16, 2, 16)).Children(func() {
-		chip(introChipLabel(p.skipMarker.IntroSec), p.skipMarker.IntroSec > 0).Role(ui.RoleButton).OnClick(s.action(func() {
-			s.markIntroEnd(p)
-		}))
-		chip(outroChipLabel(p.skipMarker.OutroSec), p.skipMarker.OutroSec > 0).Role(ui.RoleButton).OnClick(s.action(func() {
-			s.markOutroStart(p)
-		}))
-		if p.hasSkipMarkers() {
-			toggleText := "自动跳过：关"
-			if p.skipActive() {
-				toggleText = "自动跳过：开"
+		outroMeta := "片尾 未设"
+		if p.skipMarker.OutroSec > 0 {
+			outroMeta = "片尾 -" + formatClock(time.Duration(p.skipMarker.OutroSec)*time.Second)
+		}
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+			ui.Text(introMeta).Style(style.FontSize(12), style.TextColor(colMuted))
+			ui.Box().Style(style.Grow(1), style.Basis(0))
+			if dur > 0 {
+				ui.Text(formatClock(p.vp.Position)+" / "+formatClock(p.vp.Duration)).Style(style.FontSize(11.5), style.TextColor(colFaint))
+				ui.Box().Style(style.Grow(1), style.Basis(0))
 			}
-			chip(toggleText, p.skipActive()).Role(ui.RoleButton).OnClick(s.action(func() {
+			ui.Text(outroMeta).Style(style.FontSize(12), style.TextColor(colMuted))
+		})
+		ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Padding(2, 0, 4, 0)).Children(func() {
+			introLabel := "设当前为片头"
+			if p.skipMarker.IntroSec > 0 {
+				introLabel = "更新片头 " + formatClock(time.Duration(p.skipMarker.IntroSec)*time.Second)
+			}
+			outroLabel := "设当前为片尾"
+			if p.skipMarker.OutroSec > 0 {
+				outroLabel = "更新片尾 -" + formatClock(time.Duration(p.skipMarker.OutroSec)*time.Second)
+			}
+			skipActionPill(introLabel, p.skipMarker.IntroSec > 0).OnClick(s.action(func() {
+				s.markIntroEnd(p)
+			}))
+			skipActionPill(outroLabel, p.skipMarker.OutroSec > 0).OnClick(s.action(func() {
+				s.markOutroStart(p)
+			}))
+		})
+		ui.Row().Style(style.Width(style.Fill), style.MinHeight(46), style.Align(style.Center), style.BorderColor(colLineSoft), style.BorderWidth(1, 0, 0, 0)).Children(func() {
+			ui.Text("本剧自动跳过").Style(style.FontSize(13.5), style.TextColor(colText), style.Grow(1), style.Basis(0))
+			switchControl(p.skipActive()).Role(ui.RoleCheckBox).Label("本剧自动跳过").Checked(p.skipActive()).OnClick(s.action(func() {
 				s.toggleShowSkipEnabled(p)
 			}))
-			chip("清除跳过", false).Role(ui.RoleButton).OnClick(s.action(func() {
+		})
+		if p.hasSkipMarkers() {
+			clearRow := ui.Row().Style(style.Width(style.Fill), style.MinHeight(44), style.Align(style.Center), style.BorderColor(colLineSoft), style.BorderWidth(1, 0, 0, 0)).Role(ui.RoleButton).Label("清除标记")
+			clearRow.Children(func() {
+				ui.Text("清除标记").Style(style.FontSize(13.5), style.TextColor(colMuted), style.Grow(1), style.Basis(0))
+				ui.Text("清除").Style(style.FontSize(12), style.TextColor(colFaint))
+			})
+			clearRow.OnClick(s.action(func() {
 				s.clearSkipMarker(p)
 			}))
 		}
 	})
+}
+
+func skipActionPill(label string, on bool) ui.Element {
+	bg, fg, brd := colFlat, colText, colLine
+	if on {
+		bg, fg, brd = colAccentSft, colAccentLt, colAccentBrd
+	}
+	btn := ui.Row().Style(
+		style.Grow(1), style.Basis(0), style.MinWidth(0), style.Height(40),
+		style.Align(style.Center), style.Justify(style.Center),
+		style.Background(bg), style.BorderWidth(1), style.BorderColor(brd),
+		style.Radius(999), style.Padding(0, 12),
+	).Role(ui.RoleButton).Label(label)
+	btn.Children(func() {
+		ui.Text(label).Style(style.FontSize(12.5), style.FontWeight(style.Bold), style.TextColor(fg), style.SingleLine(true), style.MaxLines(1))
+	})
+	return btn
 }
 
 // landscapeSkipControls renders compact one-tap intro/outro controls inside the fullscreen More drawer.

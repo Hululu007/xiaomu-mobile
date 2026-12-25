@@ -250,6 +250,9 @@ func (s *shell) goBack() {
 			// Locked: back does nothing; the floating unlock button
 			// is the way out.
 		case p.panel != panelNone:
+			if !p.fullscreen && p.portraitTab == portraitTabDanmaku {
+				p.portraitTabSet = false
+			}
 			p.panel = panelNone
 		case p.fullscreen:
 			s.exitFullscreen(p)

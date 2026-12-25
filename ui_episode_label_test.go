@@ -177,15 +177,17 @@ func TestPortraitEpisodesFillTabletContentWidth(t *testing.T) {
 				s.player = &playerState{detail: detail}
 			}
 			tt := ui.NewTester(s.view, width, 1366)
-			stripFifth, fifthOK := tt.Find("五")
-			peek, peekOK := tt.Find("六")
-			peek = peek.Intersect(ui.Rect{X: inset, W: width - 2*inset, H: 1366})
-			if !fifthOK || !peekOK || stripFifth.Y != peek.Y || peek.W <= 0 || peek.W >= stripFifth.W ||
-				math.Abs(float64(peek.X+peek.W-(width-inset))) > 0.1 {
-				t.Fatalf("the strip should reach the right page margin with a peek of episode six: fifth %+v sixth %+v", stripFifth, peek)
-			}
-			if err := tt.Click("全部 ›"); err != nil {
-				t.Fatal(err)
+			if page == "detail" {
+				stripFifth, fifthOK := tt.Find("五")
+				peek, peekOK := tt.Find("六")
+				peek = peek.Intersect(ui.Rect{X: inset, W: width - 2*inset, H: 1366})
+				if !fifthOK || !peekOK || stripFifth.Y != peek.Y || peek.W <= 0 || peek.W >= stripFifth.W ||
+					math.Abs(float64(peek.X+peek.W-(width-inset))) > 0.1 {
+					t.Fatalf("the strip should reach the right page margin with a peek of episode six: fifth %+v sixth %+v", stripFifth, peek)
+				}
+				if err := tt.Click("全部 ›"); err != nil {
+					t.Fatal(err)
+				}
 			}
 			first, firstOK := tt.Find("一")
 			fifth, fifthOK := tt.Find("五")
@@ -291,10 +293,7 @@ func TestDatedEpisodesStayReadableOnDetailAndPlayer(t *testing.T) {
 		detail: catalog.Detail{Sources: []catalog.Source{{Name: "线路一", Episodes: eps}}},
 	}
 	player := ui.NewTester(s.view, 390, 844)
-	assertWideEpisodeRow(t, player, dates, five, false)
-	if err := player.Click("全部 ›"); err != nil || !s.player.epsOpen {
-		t.Fatalf("全部 should expand the portrait player episodes: %v", err)
-	}
+	// Portrait player flat-lays episodes directly in the 选集 tab without a 全部 › toggle.
 	assertWideEpisodeRow(t, player, dates, five, true)
 }
 

@@ -45,31 +45,34 @@ func TestMarkIntroOutroAndSourceIsolation(t *testing.T) {
 	s.reloadPlayerSkipMarker(p)
 
 	tt := ui.NewTester(s.view, 390, 844)
-	if !tt.HasText("设片头") || !tt.HasText("设片尾") {
-		t.Fatal("portrait player should show 设片头 and 设片尾 chips")
+	if err := tt.Click("片头尾"); err != nil {
+		t.Fatalf("Click 片头尾: %v", err)
 	}
-	if err := tt.Click("设片头"); err != nil {
-		t.Fatalf("Click 设片头: %v", err)
+	if !tt.HasText("设当前为片头") || !tt.HasText("设当前为片尾") {
+		t.Fatal("portrait skip pane should show 设当前为片头 and 设当前为片尾 buttons")
+	}
+	if err := tt.Click("设当前为片头"); err != nil {
+		t.Fatalf("Click 设当前为片头: %v", err)
 	}
 	if p.skipMarker.IntroSec != 95 {
 		t.Fatalf("IntroSec = %v, want 95", p.skipMarker.IntroSec)
 	}
-	if !tt.HasText("片头 1:35") {
-		t.Fatal("intro chip should display marked timestamp 片头 1:35")
+	if !tt.HasText("更新片头 1:35") {
+		t.Fatal("intro button should display marked timestamp 更新片头 1:35")
 	}
 
 	// Move to 43:00 of 45:00 and mark outro (-2:00 from end).
 	p.vp.Position = 2580 * time.Second
 	s.refresh()
 	tt.Frame()
-	if err := tt.Click("设片尾"); err != nil {
-		t.Fatalf("Click 设片尾: %v", err)
+	if err := tt.Click("设当前为片尾"); err != nil {
+		t.Fatalf("Click 设当前为片尾: %v", err)
 	}
 	if p.skipMarker.OutroSec != 120 {
 		t.Fatalf("OutroSec = %v, want 120", p.skipMarker.OutroSec)
 	}
-	if !tt.HasText("片尾 -2:00") {
-		t.Fatal("outro chip should display marked remaining duration 片尾 -2:00")
+	if !tt.HasText("更新片尾 -2:00") {
+		t.Fatal("outro button should display marked remaining duration 更新片尾 -2:00")
 	}
 
 	time.Sleep(50 * time.Millisecond)
@@ -207,7 +210,7 @@ func TestSkipToggleClearAndFullscreenUI(t *testing.T) {
 	p := &playerState{
 		title:             "长剧",
 		sources:           []detailSource{{entry: eA, label: "源A"}},
-		detail:            catalog.Detail{Sources: []catalog.Source{{Name: "默认", Episodes: []catalog.Episode{{Name: "第1集"}}}}},
+		detail:            catalog.Detail{Sources: []catalog.Source{{Name: "默认", Episodes: []catalog.Episode{{Name: "第1集"}, {Name: "第2集"}}}}},
 		player:            &spySkipEngine{},
 		vp:                videoplayer.State{Ready: true, Playing: true, Position: 60 * time.Second, Duration: 2400 * time.Second},
 		skipGlobalEnabled: true,
@@ -216,20 +219,43 @@ func TestSkipToggleClearAndFullscreenUI(t *testing.T) {
 	}
 	s.player = p
 
-	// Portrait toggle & clear.
+	// Portrait toggle & clear inside 片头尾 tab.
 	tt := ui.NewTester(s.view, 390, 844)
-	if err := tt.Click("自动跳过：开"); err != nil {
-		t.Fatalf("Click 自动跳过：开: %v", err)
+	if err := tt.Click("片头尾"); err != nil {
+		t.Fatalf("Click 片头尾: %v", err)
 	}
-	if p.skipActive() || !tt.HasText("自动跳过：关") {
-		t.Fatal("toggling skip off should disable skip and update chip text")
+	if err := tt.Click("本剧自动跳过"); err != nil {
+		t.Fatalf("Click 本剧自动跳过: %v", err)
 	}
-	if err := tt.Click("清除跳过"); err != nil {
-		t.Fatalf("Click 清除跳过: %v", err)
+	if p.skipActive() {
+		t.Fatal("toggling skip off should disable skip")
 	}
-	if p.hasSkipMarkers() || !tt.HasText("设片头") {
-		t.Fatal("clearing skip should reset markers and chips")
+	if err := tt.Click("清除标记"); err != nil {
+		t.Fatalf("Click 清除标记: %v", err)
 	}
+	if p.hasSkipMarkers() || !tt.HasText("设当前为片头") {
+		t.Fatal("clearing skip should reset markers and button label")
+	}
+
+	// Single-episode movie hides 选集 and 片头尾, defaulting to 片源.
+	movie := &playerState{
+		title:   "示例电影",
+		sources: []detailSource{{entry: eA, label: "源A"}},
+		detail: catalog.Detail{Sources: []catalog.Source{
+			{Name: "主线路", Episodes: []catalog.Episode{{Name: "HD"}}},
+			{Name: "备用线", Episodes: []catalog.Episode{{Name: "HD"}}},
+		}},
+		player: &spySkipEngine{},
+	}
+	s.player = movie
+	s.refresh()
+	tt.Frame()
+	if tt.HasText("选集") || tt.HasText("片头尾") || !tt.HasText("片源") || !tt.HasText("源A") || !tt.HasText("主线路") {
+		t.Fatal("single-episode movie should hide 选集/片头尾 and default to 片源 with sources and lines")
+	}
+	s.player = p
+	s.refresh()
+	tt.Frame()
 
 	// Fullscreen More drawer exposes 片头片尾 controls.
 	p.fullscreen = true
