@@ -514,16 +514,28 @@ func TestFullscreenControlsAndPanelsStayReachable(t *testing.T) {
 			if !backOK || !closeOK || back.Y != close.Y || back.H != close.H {
 				t.Fatalf("the episode drawer and back button should share the top row: back %+v, close %+v", back, close)
 			}
-			if !tt.HasText("可选源") || !tt.HasText("原片源") || !tt.HasText("备用片源") {
-				t.Fatal("the landscape episode drawer should expose the saved and alternative sources")
+			if err := tt.Click("片源"); err != nil {
+				t.Fatalf("switch to landscape 片源 tab: %v", err)
+			}
+			if !tt.HasText("原片源") || !tt.HasText("备用片源") || tt.HasText("全部 ›") {
+				t.Fatal("the landscape 片源 sub-tab should list sources directly without 全部 ›")
 			}
 		}
 	}
 	if err := tt.Click("倍速"); err != nil {
 		t.Fatal(err)
 	}
-	if s.player.panel != panelNone || s.player.rate != 1.25 {
-		t.Fatalf("speed should cycle in place, panel %d rate %v", s.player.panel, s.player.rate)
+	if s.player.panel != panelMore || s.player.landscapeMoreTab != landscapeMoreSettings {
+		t.Fatalf("tapping 倍速 in landscape should open the 设置 drawer tab, panel=%d tab=%d", s.player.panel, s.player.landscapeMoreTab)
+	}
+	if err := tt.Click("1.25x"); err != nil {
+		t.Fatal(err)
+	}
+	if s.player.rate != 1.25 {
+		t.Fatalf("speed choice did not apply: rate %v", s.player.rate)
+	}
+	if err := tt.Click("关闭面板"); err != nil {
+		t.Fatal(err)
 	}
 	back, _ := tt.Find("快退10秒")
 	play, _ := tt.Find("播放")
@@ -969,7 +981,7 @@ func TestPlayerKeepsEpisodeAndProgressAcrossFullscreen(t *testing.T) {
 	p.vp.Duration = 5 * time.Minute
 	s.player = p
 	tt := ui.NewTester(s.view, 390, 700)
-	if err := tt.Click("倍速"); err != nil || p.rate != 1.25 {
+	if err := tt.Click("1.25x"); err != nil || p.rate != 1.25 {
 		t.Fatalf("portrait speed tap failed: err=%v rate=%v", err, p.rate)
 	}
 	for _, step := range []struct {
@@ -997,32 +1009,37 @@ func TestPortraitPlayerSpeedCycleAndNarrowLayout(t *testing.T) {
 
 	tt := ui.NewTester(s.view, 320, 700)
 	tt.SetInsets(48, 8, 34, 8)
-	var baseSeek, baseDm, baseRate, baseFS ui.Rect
+	// Portrait video bottom bar keeps only play, seek bar, clock and fullscreen (no danmaku/speed beside fullscreen).
+	if _, hasRate := tt.Find("倍速"); hasRate {
+		t.Fatal("portrait video bar should not put a 倍速 button beside fullscreen")
+	}
+	if tt.HasExactText("弹") {
+		t.Fatal("portrait video bar should not put a 弹 button beside fullscreen")
+	}
+	var baseSeek, baseFS ui.Rect
 	for i, want := range []float64{1, 1.25, 1.5, 2, 0.5, 0.75, 1} {
-		if p.rate != want || p.panel != panelNone || !tt.HasExactText(playerRateText(want)) {
+		if i > 0 {
+			if err := tt.Click(playerRateText(want)); err != nil {
+				t.Fatalf("step %d: click %s: %v", i, playerRateText(want), err)
+			}
+		}
+		if p.rate != want || p.panel != panelNone {
 			t.Fatalf("step %d: rate=%v panel=%d texts=%v", i, p.rate, p.panel, tt.Texts())
 		}
 		play, ok1 := tt.Find("播放")
 		seek, ok2 := tt.Find("播放进度")
 		clock, ok3 := tt.Find("1:23:45/2:34:56")
-		dm, ok4 := tt.Find("弹幕")
-		rate, ok5 := tt.Find("倍速")
-		fs, ok6 := tt.Find("全屏")
-		if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 {
+		fs, ok4 := tt.Find("全屏")
+		if !ok1 || !ok2 || !ok3 || !ok4 {
 			t.Fatalf("step %d: missing portrait controls", i)
 		}
-		if play.X < 8 || fs.X+fs.W > 312 || play.X+play.W > seek.X || seek.X+seek.W > clock.X || clock.X+clock.W > dm.X || dm.X+dm.W > rate.X || rate.X+rate.W > fs.X || rate.H > 36 || seek.W < 40 {
-			t.Fatalf("step %d: bad narrow layout: play=%+v seek=%+v clock=%+v dm=%+v rate=%+v fs=%+v", i, play, seek, clock, dm, rate, fs)
+		if play.X < 8 || fs.X+fs.W > 312 || play.X+play.W > seek.X || seek.X+seek.W > clock.X || clock.X+clock.W > fs.X || seek.W < 80 {
+			t.Fatalf("step %d: bad narrow layout: play=%+v seek=%+v clock=%+v fs=%+v", i, play, seek, clock, fs)
 		}
 		if i == 0 {
-			baseSeek, baseDm, baseRate, baseFS = seek, dm, rate, fs
-		} else if seek != baseSeek || dm != baseDm || rate != baseRate || fs != baseFS {
-			t.Fatalf("step %d: layout shifted at %s: seek=%+v dm=%+v rate=%+v fs=%+v", i, playerRateText(want), seek, dm, rate, fs)
-		}
-		if i < 6 {
-			if err := tt.Click("倍速"); err != nil {
-				t.Fatalf("step %d: click 倍速: %v", i, err)
-			}
+			baseSeek, baseFS = seek, fs
+		} else if seek != baseSeek || fs != baseFS {
+			t.Fatalf("step %d: layout shifted at %s: seek=%+v fs=%+v", i, playerRateText(want), seek, fs)
 		}
 	}
 	dragY := baseSeek.Y + baseSeek.H/2

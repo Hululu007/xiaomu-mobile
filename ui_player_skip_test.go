@@ -45,34 +45,34 @@ func TestMarkIntroOutroAndSourceIsolation(t *testing.T) {
 	s.reloadPlayerSkipMarker(p)
 
 	tt := ui.NewTester(s.view, 390, 844)
-	if err := tt.Click("片头尾"); err != nil {
-		t.Fatalf("Click 片头尾: %v", err)
+	if err := tt.Click("播放设置"); err != nil {
+		t.Fatalf("Click 播放设置: %v", err)
 	}
-	if !tt.HasText("设当前为片头") || !tt.HasText("设当前为片尾") {
-		t.Fatal("portrait skip pane should show 设当前为片头 and 设当前为片尾 buttons")
+	if !tt.HasText("片头未设") && !tt.HasText("片头 未设") {
+		t.Fatal("portrait settings pane should show 片头 未设 before marking")
 	}
-	if err := tt.Click("设当前为片头"); err != nil {
-		t.Fatalf("Click 设当前为片头: %v", err)
+	if err := tt.Click("片头取当前"); err != nil {
+		t.Fatalf("Click 片头取当前: %v", err)
 	}
 	if p.skipMarker.IntroSec != 95 {
 		t.Fatalf("IntroSec = %v, want 95", p.skipMarker.IntroSec)
 	}
-	if !tt.HasText("更新片头 1:35") {
-		t.Fatal("intro button should display marked timestamp 更新片头 1:35")
+	if !tt.HasText("片头 1:35") {
+		t.Fatal("intro meta should display marked timestamp 片头 1:35")
 	}
 
 	// Move to 43:00 of 45:00 and mark outro (-2:00 from end).
 	p.vp.Position = 2580 * time.Second
 	s.refresh()
 	tt.Frame()
-	if err := tt.Click("设当前为片尾"); err != nil {
-		t.Fatalf("Click 设当前为片尾: %v", err)
+	if err := tt.Click("片尾取当前"); err != nil {
+		t.Fatalf("Click 片尾取当前: %v", err)
 	}
 	if p.skipMarker.OutroSec != 120 {
 		t.Fatalf("OutroSec = %v, want 120", p.skipMarker.OutroSec)
 	}
-	if !tt.HasText("更新片尾 -2:00") {
-		t.Fatal("outro button should display marked remaining duration 更新片尾 -2:00")
+	if !tt.HasText("片尾 -2:00") {
+		t.Fatal("outro meta should display marked remaining duration 片尾 -2:00")
 	}
 
 	time.Sleep(50 * time.Millisecond)
@@ -219,10 +219,22 @@ func TestSkipToggleClearAndFullscreenUI(t *testing.T) {
 	}
 	s.player = p
 
-	// Portrait toggle & clear inside 片头尾 tab.
+	// Portrait toggle, nudge & clear inside 设置 tab.
 	tt := ui.NewTester(s.view, 390, 844)
-	if err := tt.Click("片头尾"); err != nil {
-		t.Fatalf("Click 片头尾: %v", err)
+	if err := tt.Click("播放设置"); err != nil {
+		t.Fatalf("Click 播放设置: %v", err)
+	}
+	if err := tt.Click("片头加5秒"); err != nil {
+		t.Fatalf("Click 片头加5秒: %v", err)
+	}
+	if p.skipMarker.IntroSec != 65 {
+		t.Fatalf("IntroSec after +5s = %v, want 65", p.skipMarker.IntroSec)
+	}
+	if err := tt.Click("片头减5秒"); err != nil {
+		t.Fatalf("Click 片头减5秒: %v", err)
+	}
+	if p.skipMarker.IntroSec != 60 {
+		t.Fatalf("IntroSec after -5s = %v, want 60", p.skipMarker.IntroSec)
 	}
 	if err := tt.Click("本剧自动跳过"); err != nil {
 		t.Fatalf("Click 本剧自动跳过: %v", err)
@@ -233,11 +245,11 @@ func TestSkipToggleClearAndFullscreenUI(t *testing.T) {
 	if err := tt.Click("清除标记"); err != nil {
 		t.Fatalf("Click 清除标记: %v", err)
 	}
-	if p.hasSkipMarkers() || !tt.HasText("设当前为片头") {
-		t.Fatal("clearing skip should reset markers and button label")
+	if p.hasSkipMarkers() || !tt.HasText("片头 未设") {
+		t.Fatal("clearing skip should reset markers and meta label")
 	}
 
-	// Single-episode movie hides 选集 and 片头尾, defaulting to 片源.
+	// Single-episode movie hides 选集, defaults to 片源, and keeps 设置 (speed only, no skip section).
 	movie := &playerState{
 		title:   "示例电影",
 		sources: []detailSource{{entry: eA, label: "源A"}},
@@ -250,22 +262,74 @@ func TestSkipToggleClearAndFullscreenUI(t *testing.T) {
 	s.player = movie
 	s.refresh()
 	tt.Frame()
-	if tt.HasText("选集") || tt.HasText("片头尾") || !tt.HasText("片源") || !tt.HasText("源A") || !tt.HasText("主线路") {
-		t.Fatal("single-episode movie should hide 选集/片头尾 and default to 片源 with sources and lines")
+	if tt.HasText("选集") || !tt.HasText("片源") || !tt.HasText("设置") || !tt.HasText("源A") || !tt.HasText("主线路") {
+		t.Fatal("single-episode movie should hide 选集, keep 设置, and default to 片源 with sources and lines")
+	}
+	if err := tt.Click("播放设置"); err != nil {
+		t.Fatalf("movie Click 播放设置: %v", err)
+	}
+	if !tt.HasText("播放倍速") || tt.HasText("片头片尾跳过") {
+		t.Fatal("single-episode movie 设置 tab should show speed only and hide skip controls")
 	}
 	s.player = p
 	s.refresh()
 	tt.Frame()
 
-	// Fullscreen More drawer exposes 片头片尾 controls.
+	// Fullscreen 设置 drawer tab exposes speed and intro/outro controls.
 	p.fullscreen = true
 	p.panel = panelMore
+	p.landscapeMoreTab = landscapeMoreSettings
 	s.refresh()
 	tt.Resize(844, 390)
 	tt.SetInsets(0, 24, 12, 36)
-	tt.Scroll(ui.Point{X: 730, Y: 210}, 0, 2000)
-	if !tt.HasText("片头片尾") || !tt.HasText("设片头") || !tt.HasText("设片尾") {
-		t.Fatal("fullscreen More drawer should expose 片头片尾 mark buttons")
+	if !tt.HasText("播放倍速") || !tt.HasText("片头片尾跳过") || !tt.HasText("片头取当前") || !tt.HasText("片尾取当前") {
+		t.Fatal("fullscreen 设置 drawer tab should expose speed and intro/outro controls")
+	}
+}
+
+func TestParseAndApplyManualSkipDuration(t *testing.T) {
+	cases := []struct {
+		in   string
+		want float64
+		ok   bool
+	}{
+		{"", 0, true},
+		{"0", 0, true},
+		{"90", 90, true},
+		{"1:30", 90, true},
+		{"02：05", 125, true},
+		{"abc", 0, false},
+		{"-10", 0, false},
+		{"1:2:3", 0, false},
+	}
+	for _, tc := range cases {
+		got, ok := parseSkipDuration(tc.in)
+		if ok != tc.ok || got != tc.want {
+			t.Fatalf("parseSkipDuration(%q) = (%v, %v), want (%v, %v)", tc.in, got, ok, tc.want, tc.ok)
+		}
+	}
+
+	s, _ := testShellWithStore(t)
+	eA := testSiteEntry("src-a", "源A")
+	p := &playerState{
+		title:   "长剧",
+		sources: []detailSource{{entry: eA, label: "源A"}},
+		vp:      videoplayer.State{Ready: true, Duration: 2400 * time.Second},
+	}
+	p.skipIntroDraft = "1:30"
+	s.applySkipDraft(p, false)
+	if p.skipMarker.IntroSec != 90 || p.skipIntroDraft != "1:30" {
+		t.Fatalf("manual intro draft failed: sec=%v draft=%q", p.skipMarker.IntroSec, p.skipIntroDraft)
+	}
+	p.skipOutroDraft = "120"
+	s.applySkipDraft(p, true)
+	if p.skipMarker.OutroSec != 120 || p.skipOutroDraft != "2:00" {
+		t.Fatalf("manual outro draft failed: sec=%v draft=%q", p.skipMarker.OutroSec, p.skipOutroDraft)
+	}
+	p.skipIntroDraft = "bad"
+	s.applySkipDraft(p, false)
+	if p.skipMarker.IntroSec != 90 || p.skipIntroDraft != "1:30" {
+		t.Fatalf("invalid draft should restore previous value: sec=%v draft=%q", p.skipMarker.IntroSec, p.skipIntroDraft)
 	}
 }
 

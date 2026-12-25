@@ -38,7 +38,7 @@ func danmakuPlatformMark(name string) {
 	ui.Text(name).Style(style.FontSize(11), style.TextColor(colAccentLt), style.MaxWidth(44), style.SingleLine(true), style.NoShrink(true))
 }
 
-func (p *playerState) danmakuCurrentCard() {
+func (p *playerState) danmakuCurrentCard(onToggle func()) {
 	platform, title := danmakuCandidateLabel(p.dmSource)
 	ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Padding(7, 10), style.Background(style.RGBA(255, 255, 255, 0.06)), style.BorderWidth(1), style.BorderColor(style.RGBA(255, 255, 255, 0.09)), style.Radius(12), style.Margin(0, 0, 6, 0)).Children(func() {
 		if platform == "弹幕" {
@@ -53,6 +53,9 @@ func (p *playerState) danmakuCurrentCard() {
 			})
 			danmakuScrollingTitle(title)
 		})
+		if onToggle != nil {
+			switchControl(p.dmPrefs.Enabled).Role(ui.RoleCheckBox).Label("显示弹幕").Checked(p.dmPrefs.Enabled).OnClick(onToggle)
+		}
 	})
 }
 

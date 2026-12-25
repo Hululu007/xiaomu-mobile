@@ -14,6 +14,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -45,8 +46,18 @@ const (
 const (
 	portraitTabEpisodes = iota
 	portraitTabSources
-	portraitTabSkip
+	portraitTabSettings
 	portraitTabDanmaku
+)
+
+const (
+	landscapeEpEpisodes = iota
+	landscapeEpSources
+)
+
+const (
+	landscapeMoreDanmaku = iota
+	landscapeMoreSettings
 )
 
 type playerState struct {
@@ -64,6 +75,11 @@ type playerState struct {
 	epRevealed                     int
 	portraitTab                    int
 	portraitTabSet                 bool
+	portraitIndAnim                *ui.Animated
+	portraitIndKey                 string
+	portraitTabCenters             map[int]float32
+	landscapeEpTab                 int
+	landscapeMoreTab               int
 	epRangePage                    int
 	epRangeSet                     bool
 	scroll, drawerScroll, epScroll *ui.ScrollState
@@ -147,6 +163,9 @@ type playerState struct {
 	skipIntroDone     bool
 	skipOutroDone     bool
 	skipNotice        *skipNoticeState
+	skipIntroDraft    string
+	skipOutroDraft    string
+	skipDraftRev      uint64
 
 	// Danmaku.
 	dmPrefs      danmakuPrefs
@@ -1438,7 +1457,7 @@ func (s *shell) playerBottomBar(p *playerState, fullscreen bool) {
 	if fullscreen {
 		bar.Style(style.Left(left+14), style.Right(right+14), style.Bottom(bottom+12), style.Gap(12))
 	} else if !p.live {
-		bar.Style(style.Left(left), style.Right(right), style.Padding(10, 4, 12, 4), style.Gap(2))
+		bar.Style(style.Left(left), style.Right(right), style.Padding(10, 8, 12, 8), style.Gap(8))
 	}
 	bar.Children(func() {
 		if fullscreen && !p.live {
@@ -1449,23 +1468,43 @@ func (s *shell) playerBottomBar(p *playerState, fullscreen bool) {
 			s.playerSkip(p, 1)
 		}
 		s.playerSeek(p)
-		if !p.live {
+		if fullscreen && !p.live {
 			s.playerDanmakuButton(p)
-			rate := ui.Text(playerRateText(p.rate)).Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(colText), style.Padding(8, 4), style.NoShrink(true)).Role(ui.RoleButton).Label("倍速").OnClick(s.action(func() {
-				s.cycleRate(p)
+			rateOn := (p.rate > 0 && math.Abs(p.rate-1) >= 0.01) || (p.panel == panelMore && p.landscapeMoreTab == landscapeMoreSettings)
+			rateFG := colText
+			if rateOn {
+				rateFG = colAccentLt
+			}
+			rate := ui.Text(playerRateText(p.rate)).Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(rateFG), style.Padding(8, 4), style.NoShrink(true)).Role(ui.RoleButton).Label("倍速").OnClick(s.action(func() {
+				if p.panel == panelMore && p.landscapeMoreTab == landscapeMoreSettings {
+					p.panel = panelNone
+				} else {
+					p.panel = panelMore
+					p.landscapeMoreTab = landscapeMoreSettings
+				}
 			}))
-			if !fullscreen {
-				rate.Style(style.Width(42), style.Padding(8, 0), style.TextAlign(style.Center), style.SingleLine(true), style.MaxLines(1))
+			_ = rate
+			epFG := colText
+			if p.panel == panelEpisodes {
+				epFG = colAccentLt
 			}
-			if fullscreen {
-				ui.Text("选集").Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(colText), style.Padding(8, 4), style.NoShrink(true)).
-					Role(ui.RoleButton).OnClick(s.action(func() {
-					p.togglePanel(panelEpisodes)
-				}))
-				playerGlyphButton("更多", iconMore, true).OnClick(s.action(func() {
-					p.togglePanel(panelMore)
-				}))
-			}
+			ui.Text("选集").Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(epFG), style.Padding(8, 4), style.NoShrink(true)).
+				Role(ui.RoleButton).OnClick(s.action(func() {
+				if p.panel == panelEpisodes {
+					p.panel = panelNone
+				} else {
+					p.panel = panelEpisodes
+					p.landscapeEpTab = landscapeEpEpisodes
+				}
+			}))
+			playerGlyphButton("更多", iconMore, true).OnClick(s.action(func() {
+				if p.panel == panelMore && p.landscapeMoreTab == landscapeMoreDanmaku {
+					p.panel = panelNone
+				} else {
+					p.panel = panelMore
+					p.landscapeMoreTab = landscapeMoreDanmaku
+				}
+			}))
 		}
 		fsLabel := "全屏"
 		if fullscreen {
@@ -1727,10 +1766,7 @@ func (p *playerState) portraitTabs() []int {
 	if hasSources {
 		tabs = append(tabs, portraitTabSources)
 	}
-	if multiEp {
-		tabs = append(tabs, portraitTabSkip)
-	}
-	tabs = append(tabs, portraitTabDanmaku)
+	tabs = append(tabs, portraitTabSettings, portraitTabDanmaku)
 	return tabs
 }
 
@@ -1756,8 +1792,8 @@ func portraitTabLabel(tab int) string {
 		return "选集"
 	case portraitTabSources:
 		return "片源"
-	case portraitTabSkip:
-		return "片头尾"
+	case portraitTabSettings:
+		return "设置"
 	case portraitTabDanmaku:
 		return "弹幕"
 	default:
@@ -1768,6 +1804,11 @@ func portraitTabLabel(tab int) string {
 func (s *shell) selectPortraitTab(p *playerState, tab int) {
 	p.portraitTab = tab
 	p.portraitTabSet = true
+	if p.portraitIndAnim != nil {
+		if x, ok := p.portraitTabCenters[tab]; ok {
+			p.portraitIndAnim.Set(x)
+		}
+	}
 	if tab == portraitTabDanmaku {
 		p.panel = panelDanmaku
 	} else {
@@ -1776,52 +1817,106 @@ func (s *shell) selectPortraitTab(p *playerState, tab int) {
 }
 
 func portraitTabAccessLabel(tab int) string {
-	if tab == portraitTabDanmaku {
+	switch tab {
+	case portraitTabSettings:
+		return "播放设置"
+	case portraitTabDanmaku:
 		return "弹幕设置"
+	default:
+		return portraitTabLabel(tab)
 	}
-	return portraitTabLabel(tab)
 }
 
 func (s *shell) portraitHeader(p *playerState, tabs []int, active int) {
+	c := ui.Current()
 	ui.Column().Style(style.Width(style.Fill), style.NoShrink(true)).Children(func() {
 		ui.Text(p.title).Style(
 			style.FontSize(18), style.FontWeight(style.Bold), style.TextColor(colText),
 			style.Padding(14, 16, 2, 16), style.SingleLine(true), style.MaxLines(1),
 		)
 		if len(tabs) > 1 {
-			ui.Row().Style(style.Width(style.Fill), style.Padding(2, 16, 0, 16), style.Gap(22), style.Align(style.Center)).Children(func() {
-				for _, tab := range tabs {
-					tab := tab
-					on := tab == active
-					label := portraitTabLabel(tab)
-					fg := colMuted
-					size := float32(14.5)
-					if on {
-						fg = colText
-						size = 15
-					}
-					item := ui.Column().Style(style.Height(40), style.Padding(0, 2), style.Justify(style.Center), style.Align(style.Center), style.NoShrink(true)).
-						Role(ui.RoleButton).Label(portraitTabAccessLabel(tab))
-					item.Children(func() {
-						ui.Row().Style(style.Align(style.Center), style.Gap(4)).Children(func() {
+			const navPadX, navGap float32 = 16, 22
+			rateBadge := ""
+			if p.rate > 0 && math.Abs(p.rate-1) >= 0.01 {
+				rateBadge = playerRateText(p.rate)
+			}
+			line, _ := p.currentLine()
+			hasSkipDot := len(line.Episodes) > 1 && rateBadge == "" && p.hasSkipMarkers() && p.skipActive()
+			hasDmDot := len(p.dmRaw) > 0 && p.dmPrefs.Enabled
+
+			// Measure tab centers for the sliding coral indicator.
+			if p.portraitTabCenters == nil {
+				p.portraitTabCenters = make(map[int]float32, len(tabs))
+			}
+			var sigBuf strings.Builder
+			cursor := navPadX
+			for i, tab := range tabs {
+				if i > 0 {
+					cursor += navGap
+				}
+				label := portraitTabLabel(tab)
+				w := c.ShapeText(label, style.Of(style.FontSize(15), style.FontWeight(style.Bold)), 0).Width + 4
+				if tab == portraitTabSettings && rateBadge != "" {
+					bw := c.ShapeText(rateBadge, style.Of(style.FontSize(10), style.FontWeight(style.Bold)), 0).Width + 12
+					w += 4 + bw
+				} else if (tab == portraitTabSettings && hasSkipDot) || (tab == portraitTabDanmaku && hasDmDot) {
+					w += 9
+				}
+				p.portraitTabCenters[tab] = cursor + w/2
+				cursor += w
+				fmt.Fprintf(&sigBuf, "%d:%.0f|", tab, w)
+			}
+			sig := sigBuf.String()
+			targetX := p.portraitTabCenters[active]
+			if p.portraitIndAnim == nil || p.portraitIndKey != sig {
+				p.portraitIndKey = sig
+				p.portraitIndAnim = ui.NewAnimated(targetX, ui.Animation{Spring: ui.SpringOptions{Stiffness: 240, Damping: 22}})
+			}
+			ind := p.portraitIndAnim
+
+			ui.Box().Style(style.Width(style.Fill), style.Height(40)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Height(40), style.Padding(0, navPadX), style.Gap(navGap), style.Align(style.Center)).Children(func() {
+					for _, tab := range tabs {
+						tab := tab
+						on := tab == active
+						label := portraitTabLabel(tab)
+						fg := colMuted
+						size := float32(14.5)
+						if on {
+							fg = colText
+							size = 15
+						}
+						item := ui.Row().Style(style.Height(40), style.Padding(0, 2), style.Align(style.Center), style.Gap(4), style.NoShrink(true)).
+							Role(ui.RoleButton).Label(portraitTabAccessLabel(tab))
+						item.Children(func() {
 							txt := ui.Text(label).Style(style.FontSize(size), style.TextColor(fg), style.SingleLine(true))
 							if on {
 								txt.Style(style.FontWeight(style.Bold))
 							}
-							if tab == portraitTabSkip && p.hasSkipMarkers() && p.skipActive() {
-								ui.Box().Style(style.Width(5), style.Height(5), style.Radius(3), style.Background(colOK))
+							if tab == portraitTabSettings && rateBadge != "" {
+								ui.Text(rateBadge).Style(
+									style.FontSize(10), style.FontWeight(style.Bold), style.TextColor(colAccentLt),
+									style.Background(colAccentSft), style.BorderWidth(1), style.BorderColor(colAccentBrd),
+									style.Radius(999), style.Padding(1, 5), style.SingleLine(true), style.NoShrink(true),
+								)
+							} else if (tab == portraitTabSettings && hasSkipDot) || (tab == portraitTabDanmaku && hasDmDot) {
+								ui.Box().Style(style.Width(5), style.Height(5), style.Radius(3), style.Background(colOK), style.Margin(0, 0, 8, 0))
 							}
 						})
-						indColor := style.Transparent
-						if on {
-							indColor = colAccent
-						}
-						ui.Box().Style(style.Width(18), style.Height(3), style.Radius(2), style.Margin(4, 0, 0, 0), style.Background(indColor))
-					})
-					item.OnClick(s.action(func() {
-						s.selectPortraitTab(p, tab)
-					}))
-				}
+						item.OnClick(s.action(func() {
+							s.selectPortraitTab(p, tab)
+						}))
+					}
+				})
+				indBar := ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0), style.Height(4)).PassThrough(true)
+				ui.Effect(func() {
+					ind.Get()
+					indBar.Repaint()
+				})
+				indBar.Draw(func(paint *ui.Painter, r ui.Rect) {
+					cx := ind.Peek()
+					paint.Fill(ui.Rect{X: r.X + cx - 9, Y: r.Y, W: 18, H: 3}, colAccent, 1.5)
+				})
 			})
 		}
 	})
@@ -1833,8 +1928,8 @@ func (s *shell) portraitPane(p *playerState, active int) {
 		s.portraitEpisodesPane(p)
 	case portraitTabSources:
 		s.portraitSourcesPane(p)
-	case portraitTabSkip:
-		s.portraitSkipPane(p)
+	case portraitTabSettings:
+		s.portraitSettingsPane(p)
 	case portraitTabDanmaku:
 		s.portraitDanmaku(p)
 	}
@@ -1895,8 +1990,12 @@ func (s *shell) portraitEpisodesPane(p *playerState) {
 }
 
 func (s *shell) portraitSourcesPane(p *playerState) {
+	s.sourcesAndLinesList(p, 16)
+}
+
+func (s *shell) sourcesAndLinesList(p *playerState, padX float32) {
 	if len(p.sources) > 0 {
-		ui.Column().Style(style.Width(style.Fill), style.Padding(0, 16)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Padding(0, padX)).Children(func() {
 			for i, src := range p.sources {
 				i, src := i, src
 				selected := i == p.srcIdx
@@ -1908,15 +2007,15 @@ func (s *shell) portraitSourcesPane(p *playerState) {
 					nameColor = colMuted
 				}
 				row := ui.Row().Key(i).Style(
-					style.Width(style.Fill), style.MinHeight(48),
-					style.Padding(10, 2), style.Gap(10), style.Align(style.Center),
+					style.Width(style.Fill), style.MinHeight(46),
+					style.Padding(9, 2), style.Gap(10), style.Align(style.Center),
 				)
 				if i < len(p.sources)-1 {
 					row.Style(style.BorderColor(colLineSoft), style.BorderWidth(0, 0, 1, 0))
 				}
 				row.Children(func() {
 					ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(8), style.Align(style.Center)).Children(func() {
-						nameText := ui.Text(src.label).Style(style.FontSize(14.5), style.TextColor(nameColor), style.Shrink(1), style.MinWidth(0), style.SingleLine(true), style.MaxLines(1))
+						nameText := ui.Text(src.label).Style(style.FontSize(14), style.TextColor(nameColor), style.Shrink(1), style.MinWidth(0), style.SingleLine(true), style.MaxLines(1))
 						if selected {
 							nameText.Style(style.FontWeight(style.Bold))
 						}
@@ -1945,62 +2044,14 @@ func (s *shell) portraitSourcesPane(p *playerState) {
 	if p.needsSourceDetail || len(p.detail.Sources) <= 1 {
 		return
 	}
-	topPad := float32(18)
+	topPad := float32(16)
 	if len(p.sources) == 0 {
 		topPad = 2
 	}
-	ui.Text("线路").Style(style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(colFaint), style.Padding(topPad, 16, 8, 16))
-	ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(8), style.Padding(0, 16)).Children(func() {
+	ui.Text("线路").Style(style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(colFaint), style.Padding(topPad, padX, 8, padX))
+	ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(8), style.Padding(0, padX)).Children(func() {
 		for i, line := range p.detail.Sources {
 			i, line := i, line
-			chip(line.Name, i == p.lineIdx).OnClick(s.action(func() {
-				if i != p.lineIdx {
-					s.selectPlayerLine(p, i)
-				}
-			}))
-		}
-	})
-}
-
-func (s *shell) playerSection(title string, open bool, toggle func()) {
-	ui.Row().Style(style.Width(style.Fill), style.Padding(14, 16, 8, 16), style.Align(style.Center)).Children(func() {
-		ui.Text(title).Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(colText))
-		ui.Box().Style(style.Grow(1), style.Basis(0))
-		ui.Text(toggleLabel(open)).Style(style.FontSize(11), style.TextColor(colMuted)).OnClick(s.action(func() {
-			toggle()
-		}))
-	})
-}
-
-func (s *shell) playerSources(p *playerState) {
-	if len(p.sources) == 0 && len(p.detail.Sources) <= 1 {
-		return
-	}
-	if len(p.sources) > 0 {
-		s.playerSection("可选源", p.srcOpen, func() { p.srcOpen = !p.srcOpen })
-		expandableChipStrip(p.srcOpen, 0, 2, func() {
-			for i, src := range p.sources {
-				label := src.label
-				if ms := latencyText(src.latency); ms != "" {
-					label += " " + ms
-				}
-				if src.degraded {
-					label += " · 连续失败"
-				}
-				chip(label, i == p.srcIdx).OnClick(s.action(func() {
-					if i != p.srcIdx {
-						s.switchPlayerSource(i)
-					}
-				}))
-			}
-		})
-	}
-	if p.needsSourceDetail || len(p.detail.Sources) <= 1 {
-		return
-	}
-	s.playerSection("线路", p.lineOpen, func() { p.lineOpen = !p.lineOpen })
-	expandableChipStrip(p.lineOpen, 0, 2, func() {
-		for i, line := range p.detail.Sources {
 			chip(line.Name, i == p.lineIdx).OnClick(s.action(func() {
 				if i != p.lineIdx {
 					s.selectPlayerLine(p, i)
@@ -2064,16 +2115,71 @@ func (s *shell) landscapeDrawer(p *playerState, pictureWidth float32) {
 		title = "选集"
 	}
 	ui.Row().Style(style.Position(style.Absolute), style.Left(pictureWidth), style.Right(0), style.Top(0), style.Height(landscapeHeaderBand), style.Padding(landscapeHeaderTop, gutter+right, 0, gutter), style.Align(style.Start)).Children(func() {
-		s.panelHeader(p, title, landscapeHeaderSize)
+		s.landscapeDrawerHeader(p, landscapeHeaderSize)
 	})
 	// The body lines up with the picture. Its black is only a light veil;
 	// the header band above stays solid black with the title row.
-	ui.Column().Key(p.panel).Style(style.Position(style.Absolute), style.Left(pictureWidth), style.Right(0), style.Top(landscapeHeaderBand), style.Bottom(landscapeFrameBottom(bottom)), style.Padding(8, gutter+right, 4, gutter), style.Background(style.RGBA(0, 0, 0, 0.10)), style.Overflow(style.Clip)).
+	ui.Column().Key(p.panel*10+p.landscapeEpTab*2+p.landscapeMoreTab).Style(style.Position(style.Absolute), style.Left(pictureWidth), style.Right(0), style.Top(landscapeHeaderBand), style.Bottom(landscapeFrameBottom(bottom)), style.Padding(8, gutter+right, 4, gutter), style.Background(style.RGBA(0, 0, 0, 0.10)), style.Overflow(style.Clip)).
 		Role(ui.RoleGroup).Label(title).Children(func() {
 		pageScroll().TrackScroll(keepScroll(&p.drawerScroll)).Scrollbars(false).Children(func() {
 			ui.Column().Style(style.Width(style.Fill)).Children(func() { s.panelBody(p) })
 		})
 	})
+}
+
+func (s *shell) landscapeDrawerHeader(p *playerState, buttonSize float32) {
+	ui.Row().Style(style.Width(style.Fill), style.Height(landscapeHeaderSize), style.NoShrink(true), style.Align(style.Center)).Children(func() {
+		ui.Row().Style(style.Grow(1), style.Basis(0), style.Gap(16), style.Align(style.Center)).Children(func() {
+			switch p.panel {
+			case panelEpisodes:
+				hasSources := len(p.sources) > 0 || len(p.detail.Sources) > 1
+				if hasSources {
+					s.landscapeHeaderTab("选集", "选集页", p.landscapeEpTab == landscapeEpEpisodes, func() {
+						p.landscapeEpTab = landscapeEpEpisodes
+					})
+					s.landscapeHeaderTab("片源", "片源", p.landscapeEpTab == landscapeEpSources, func() {
+						p.landscapeEpTab = landscapeEpSources
+					})
+				} else {
+					ui.Text("选集").Style(style.FontSize(14), style.FontWeight(style.Bold), style.TextColor(colText))
+				}
+			default:
+				s.landscapeHeaderTab("弹幕", "弹幕匹配", p.landscapeMoreTab == landscapeMoreDanmaku, func() {
+					p.landscapeMoreTab = landscapeMoreDanmaku
+				})
+				s.landscapeHeaderTab("设置", "播放设置", p.landscapeMoreTab == landscapeMoreSettings, func() {
+					p.landscapeMoreTab = landscapeMoreSettings
+				})
+			}
+		})
+		close := playerCircleButton(buttonSize, "关闭面板", func() {
+			ui.Text("✕").Style(style.FontSize(14), style.TextColor(colText))
+		})
+		close.OnClick(s.action(func() {
+			p.panel = panelNone
+		}))
+	})
+}
+
+func (s *shell) landscapeHeaderTab(label, accessLabel string, active bool, onTap func()) {
+	fg := colMuted
+	if active {
+		fg = colText
+	}
+	tab := ui.Column().Style(style.Height(landscapeHeaderSize), style.Justify(style.Center), style.Align(style.Center), style.NoShrink(true)).
+		Role(ui.RoleButton).Label(accessLabel)
+	tab.Children(func() {
+		txt := ui.Text(label).Style(style.FontSize(14), style.TextColor(fg), style.SingleLine(true))
+		if active {
+			txt.Style(style.FontWeight(style.Bold))
+		}
+		ind := style.Transparent
+		if active {
+			ind = colAccent
+		}
+		ui.Box().Style(style.Width(16), style.Height(2.5), style.Radius(2), style.Margin(3, 0, 0, 0), style.Background(ind))
+	})
+	tab.OnClick(s.action(onTap))
 }
 
 // fullscreenPanel keeps the standalone speed selector over the picture.
@@ -2121,8 +2227,16 @@ func (s *shell) panelHeader(p *playerState, title string, buttonSize float32) {
 func (s *shell) panelBody(p *playerState) {
 	switch p.panel {
 	case panelDanmaku, panelMore:
+		if p.landscapeMoreTab == landscapeMoreSettings {
+			s.landscapeSettingsBody(p)
+			return
+		}
 		s.danmakuMatchBody(p, true)
 	case panelEpisodes:
+		if p.landscapeEpTab == landscapeEpSources && (len(p.sources) > 0 || len(p.detail.Sources) > 1) {
+			s.sourcesAndLinesList(p, 0)
+			return
+		}
 		line, _ := p.currentLine()
 		if len(line.Episodes) == 0 {
 			ui.Text("这个源没有剧集").Style(style.FontSize(13), style.TextColor(colMuted))
@@ -2134,9 +2248,6 @@ func (s *shell) panelBody(p *playerState) {
 					s.refresh()
 				}
 			})
-		}
-		if len(p.sources) > 1 || len(p.detail.Sources) > 1 {
-			s.playerSources(p)
 		}
 	case panelSpeed:
 		for _, rate := range playerRateCycle {
@@ -2185,8 +2296,14 @@ func (p *playerState) syncDanmakuQuery() {
 func (s *shell) danmakuMatchBody(p *playerState, landscape bool) {
 	p.syncDanmakuQuery()
 	loaded := len(p.dmRaw) > 0
+	toggleDm := s.action(func() { s.toggleDanmaku(p) })
 	if loaded {
-		p.danmakuCurrentCard()
+		p.danmakuCurrentCard(toggleDm)
+	} else if !landscape {
+		ui.Row().Key("danmaku-master-toggle").Style(style.Width(style.Fill), style.MinHeight(40), style.Align(style.Center), style.Padding(0, 2, 4, 2), style.BorderColor(style.RGBA(255, 255, 255, 0.06)), style.BorderWidth(0, 0, 1, 0), style.Margin(0, 0, 4, 0)).Children(func() {
+			ui.Text("显示弹幕").Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(colText), style.Grow(1), style.Basis(0))
+			switchControl(p.dmPrefs.Enabled).Role(ui.RoleCheckBox).Label("显示弹幕").Checked(p.dmPrefs.Enabled).OnClick(toggleDm)
+		})
 	}
 	status := strings.TrimSpace(p.dmStatus)
 	if status == "" && !loaded {
@@ -2201,7 +2318,7 @@ func (s *shell) danmakuMatchBody(p *playerState, landscape bool) {
 			iconBox(22, colText, iconDanmaku)
 			ui.Text(status).Style(style.FontSize(12.5), style.TextColor(colText), style.Grow(1), style.Basis(0), style.MinWidth(0), style.MaxLines(2))
 			if suggested {
-				danmakuUseButton("使用自动匹配", p.dmPicking).OnClick(s.action(func() {
+				danmakuUseButton("使用自动匹配", false, p.dmPicking).OnClick(s.action(func() {
 					s.pickDanmakuCandidate(p, *p.dmSuggested)
 				}))
 			}
@@ -2232,7 +2349,12 @@ func (s *shell) danmakuMatchBody(p *playerState, landscape bool) {
 	}
 	for i, cand := range p.dmCandidates {
 		plat, title := danmakuCandidateLabel(cand)
-		row := ui.Row().Key(i).Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Padding(6, 10), style.Background(style.RGBA(255, 255, 255, 0.05)), style.BorderWidth(1), style.BorderColor(style.RGBA(255, 255, 255, 0.08)), style.Radius(12), style.Margin(0, 0, 5, 0))
+		selected := loaded && cand.ID != "" && cand.ID == p.dmSource.ID
+		bg, brd := style.RGBA(255, 255, 255, 0.05), style.RGBA(255, 255, 255, 0.08)
+		if selected {
+			bg, brd = style.RGBA(255, 90, 64, 0.12), colAccentBrd
+		}
+		row := ui.Row().Key(i).Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Padding(6, 10), style.Background(bg), style.BorderWidth(1), style.BorderColor(brd), style.Radius(12), style.Margin(0, 0, 5, 0))
 		ui.Watch(row.InView(ui.InViewOptions{}).Get, func(shown, _ bool) {
 			if shown {
 				s.countDanmakuCandidate(p, cand.ID)
@@ -2244,7 +2366,7 @@ func (s *shell) danmakuMatchBody(p *playerState, landscape bool) {
 				danmakuScrollingTitle(title)
 				ui.Text(p.danmakuCandidateCountText(cand.ID)).Style(style.FontSize(11), style.TextColor(colMuted), style.SingleLine(true))
 			})
-			danmakuUseButton("使用 "+plat+" "+title, p.dmPicking).OnClick(s.action(func() {
+			danmakuUseButton("使用 "+plat+" "+title, selected, p.dmPicking).OnClick(s.action(func() {
 				s.pickDanmakuCandidate(p, cand)
 			}))
 		})
@@ -2254,28 +2376,28 @@ func (s *shell) danmakuMatchBody(p *playerState, landscape bool) {
 	}
 	s.danmakuDensityRow(p)
 	s.danmakuSizeRow(p)
-	if !landscape {
-		s.danmakuOpacityRow(p)
-		offset := clampDanmakuOffset(time.Duration(p.dmOffset * float64(time.Second)))
-		danmakuValueRow("延迟偏移", fmt.Sprintf("%.1fs", offset.Seconds()))
-	}
-	protect := "关"
-	if p.dmPrefs.ProtectSubtitle {
-		protect = "开"
-	}
-	row := danmakuValueRow("防挡字幕", protect).Style(style.BorderWidth(0))
-	row.Role(ui.RoleCheckBox).Label("防挡字幕").Checked(p.dmPrefs.ProtectSubtitle)
+	s.danmakuOpacityRow(p)
+	s.danmakuOffsetRow(p)
+	row := ui.Row().Style(style.Width(style.Fill), style.Padding(7, 0), style.Align(style.Center)).
+		Role(ui.RoleCheckBox).Label("防挡字幕").Checked(p.dmPrefs.ProtectSubtitle)
+	row.Children(func() {
+		ui.Text("防挡字幕").Style(style.FontSize(12.5), style.TextColor(colMuted), style.Grow(1), style.Basis(0))
+		switchControl(p.dmPrefs.ProtectSubtitle).PassThrough(true)
+	})
 	row.OnClick(s.action(func() {
 		p.dmPrefs.ProtectSubtitle = !p.dmPrefs.ProtectSubtitle
 		s.saveSetting(app.SettingDanmakuProtectSubtitle, p.dmPrefs.ProtectSubtitle)
 	}))
-	if landscape && !p.live {
-		s.landscapeSkipControls(p)
-	}
 }
 
-func danmakuUseButton(label string, busy bool) ui.Element {
-	return ui.Text("使用").Style(style.FontSize(12), style.TextColor(style.RGB(255, 255, 255)), style.TextAlign(style.Center), style.Background(colAccent), style.Radius(999), style.Padding(6, 14), style.NoShrink(true)).
+func danmakuUseButton(label string, used, busy bool) ui.Element {
+	text := "使用"
+	bg, fg := colAccent, style.RGB(255, 255, 255)
+	if used {
+		text = "使用中"
+		bg, fg = style.RGBA(255, 255, 255, 0.11), colMuted
+	}
+	return ui.Text(text).Style(style.FontSize(12), style.TextColor(fg), style.TextAlign(style.Center), style.Background(bg), style.Radius(999), style.Padding(6, 13), style.NoShrink(true)).
 		Role(ui.RoleButton).Label(label).Disabled(busy)
 }
 
@@ -2311,16 +2433,6 @@ func danmakuCandidateLabel(ep danmaku.Episode) (plat, title string) {
 		title = plat
 	}
 	return plat, title
-}
-
-func danmakuValueRow(label, value string) ui.Element {
-	row := ui.Row().Style(style.Width(style.Fill), style.Padding(6, 0), style.Align(style.Center), style.BorderColor(style.RGBA(255, 255, 255, 0.06)), style.BorderWidth(0, 0, 1, 0))
-	row.Children(func() {
-		ui.Text(label).Style(style.FontSize(12.5), style.TextColor(colMuted))
-		ui.Box().Style(style.Grow(1), style.Basis(0))
-		ui.Text(value).Style(style.FontSize(12.5), style.TextColor(colText), style.NoShrink(true))
-	})
-	return row
 }
 
 func (s *shell) danmakuSegmentedRow(label string, labels []string, selected int, onChange func(int)) {
@@ -2365,6 +2477,32 @@ func (s *shell) danmakuSizeRow(p *playerState) {
 	})
 }
 
+func (s *shell) danmakuOffsetRow(p *playerState) {
+	offset := clampDanmakuOffset(time.Duration(p.dmOffset * float64(time.Second)))
+	sec := offset.Seconds()
+	valText := fmt.Sprintf("%.1fs", sec)
+	valColor := colText
+	if math.Abs(sec) >= 0.05 {
+		valColor = colAccentLt
+		if sec > 0 {
+			valText = "+" + valText
+		}
+	}
+	nudge := func(delta float64) {
+		next := clampDanmakuOffset(time.Duration(math.Round((p.dmOffset+delta)*10)) * 100 * time.Millisecond)
+		p.dmOffset = next.Seconds()
+		p.dmLayer.Repaint()
+	}
+	ui.Row().Style(style.Width(style.Fill), style.Padding(6, 0), style.Align(style.Center), style.BorderColor(style.RGBA(255, 255, 255, 0.06)), style.BorderWidth(0, 0, 1, 0)).Children(func() {
+		ui.Text("延迟偏移").Style(style.FontSize(12.5), style.TextColor(colMuted), style.Grow(1), style.Basis(0))
+		ui.Row().Style(style.Align(style.Center), style.Gap(8), style.NoShrink(true)).Children(func() {
+			skipNudgeButton("−", "弹幕提前0.5秒", 24).OnClick(s.action(func() { nudge(-0.5) }))
+			ui.Text(valText).Style(style.FontSize(12.5), style.TextColor(valColor), style.Width(42), style.TextAlign(style.Center), style.NoShrink(true))
+			skipNudgeButton("+", "弹幕延后0.5秒", 24).OnClick(s.action(func() { nudge(0.5) }))
+		})
+	})
+}
+
 func (s *shell) danmakuOpacityRow(p *playerState) {
 	ui.Row().Style(style.Width(style.Fill), style.Padding(6, 0), style.Gap(12), style.Align(style.Center), style.BorderColor(style.RGBA(255, 255, 255, 0.06)), style.BorderWidth(0, 0, 1, 0)).Children(func() {
 		ui.Text("不透明度").Style(style.FontSize(12.5), style.TextColor(colMuted), style.NoShrink(true))
@@ -2399,21 +2537,27 @@ func (s *shell) danmakuOpacityRow(p *playerState) {
 				save()
 			}
 		})
-		ui.Textf("%.0f%%", percent).Style(style.FontSize(12.5), style.TextColor(colText), style.Width(38), style.NoShrink(true), style.TextAlign(style.End))
+		ui.Textf("%.0f%%", percent).Style(style.FontSize(12.5), style.TextColor(colAccentLt), style.Width(38), style.NoShrink(true), style.TextAlign(style.End))
 	})
 }
 
 func danmakuSegments(label string, selected *ui.Signal[int], labels []string) ui.Element {
 	parts := ui.SegmentedBase(selected)
-	return parts.Group.Label(label).Style(style.Background(style.RGBA(255, 255, 255, 0.08)), style.Radius(999), style.Padding(2)).Children(func() {
+	return parts.Group.Label(label).Style(style.Background(style.RGBA(255, 255, 255, 0.05)), style.BorderWidth(1), style.BorderColor(colLine), style.Radius(999), style.Padding(2)).Children(func() {
 		for i, label := range labels {
 			segment := parts.Segment().Style(style.Radius(999), style.Padding(4, 10))
 			fg := colMuted
-			if i == selected.Peek() {
-				segment.Style(style.Background(style.RGBA(255, 255, 255, 0.18)))
-				fg = style.RGB(255, 255, 255)
+			on := i == selected.Peek()
+			if on {
+				segment.Style(style.Background(style.RGBA(255, 90, 64, 0.22)), style.BorderWidth(1), style.BorderColor(style.RGBA(255, 90, 64, 0.52)))
+				fg = colAccentLt
 			}
-			segment.Children(func() { ui.Text(label).Style(style.FontSize(11), style.TextColor(fg), style.NoWrap(true)) })
+			segment.Children(func() {
+				txt := ui.Text(label).Style(style.FontSize(11.5), style.TextColor(fg), style.NoWrap(true))
+				if on {
+					txt.Style(style.FontWeight(style.Bold))
+				}
+			})
 		}
 	})
 }

@@ -140,10 +140,11 @@ func showEpisodeChoices(names []string, selected int, open bool, scroll *ui.Scro
 				label := episodeChipLabel(name)
 				longDigits := utf8.RuneCountInString(label) > 3 && strings.Trim(label, "0123456789０１２３４５６７８９") == ""
 				wideTitle := widths[i] > standardWidth && !isEpisodeNumberLabel(label)
-				if longDigits || wideTitle {
+				wideRow := longDigits || wideTitle
+				if wideRow {
 					span, padX, chipWidth = episodeMaxColumns, episodeWideChipPadX, rowWidth
 				}
-				el := episodeChoice(name, i == selected, true, widths[i] > chipWidth, 0, padX, disabled).Style(s.ColumnSpan(int16(span)))
+				el := episodeChoice(name, i == selected, true, widths[i] > chipWidth, wideRow, 0, padX, disabled).Style(s.ColumnSpan(int16(span)))
 				pick(i, el)
 			}
 		})
@@ -159,23 +160,29 @@ func showEpisodeChoices(names []string, selected int, open bool, scroll *ui.Scro
 			if widths[i] > standardWidth {
 				padX = episodeWideChipPadX
 			}
-			el := episodeChoice(name, i == selected, false, false, widths[i], padX, disabled)
+			el := episodeChoice(name, i == selected, false, false, false, widths[i], padX, disabled)
 			pick(i, el)
 		}
 	})
 }
 
-func episodeChoice(name string, selected, fill, wrap bool, width, padX float32, disabled bool) ui.Element {
+func episodeChoice(name string, selected, fill, wrap, alignStart bool, width, padX float32, disabled bool) ui.Element {
 	bg, fg, brd := s.RGBA(255, 255, 255, 0.07), colText, s.RGBA(255, 255, 255, 0.08)
 	if selected {
 		bg, fg, brd = colAccentSft, colAccentLt, colAccentBrd
 	}
-	chip := ui.Row().Style(s.Align(s.Center), s.Justify(s.Center), s.Background(bg), s.BorderWidth(1), s.BorderColor(brd), s.Radius(12), s.NoShrink(true))
+	justify := s.Center
+	textAlign := s.Center
+	if alignStart {
+		justify = s.Start
+		textAlign = s.Start
+	}
+	chip := ui.Row().Style(s.Align(s.Center), s.Justify(justify), s.Background(bg), s.BorderWidth(1), s.BorderColor(brd), s.Radius(12), s.NoShrink(true))
 	if disabled {
 		chip.Disabled(true)
 	}
 	if wrap {
-		chip.Style(s.Padding(8, padX))
+		chip.Style(s.Padding(9, padX))
 	} else {
 		chip.Style(s.Height(detailChipH), s.Padding(0, padX))
 	}
@@ -186,7 +193,7 @@ func episodeChoice(name string, selected, fill, wrap bool, width, padX float32, 
 	}
 	label := episodeChipLabel(name)
 	chip.Children(func() {
-		text := ui.Text(label).Style(s.Width(s.Fill), s.FontSize(13), s.TextColor(fg), s.TextAlign(s.Center))
+		text := ui.Text(label).Style(s.Width(s.Fill), s.FontSize(13), s.TextColor(fg), s.TextAlign(textAlign))
 		if selected {
 			text.Style(s.FontWeight(s.Bold))
 		}
