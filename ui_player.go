@@ -75,7 +75,8 @@ type playerState struct {
 	epRevealed                     int
 	portraitTab                    int
 	portraitTabSet                 bool
-	portraitIndAnim                *ui.Animated
+	portraitIndInit                bool
+	portraitIndTab                 int
 	portraitIndKey                 string
 	portraitTabCenters             map[int]float32
 	landscapeEpTab                 int
@@ -1804,11 +1805,6 @@ func portraitTabLabel(tab int) string {
 func (s *shell) selectPortraitTab(p *playerState, tab int) {
 	p.portraitTab = tab
 	p.portraitTabSet = true
-	if p.portraitIndAnim != nil {
-		if x, ok := p.portraitTabCenters[tab]; ok {
-			p.portraitIndAnim.Set(x)
-		}
-	}
 	if tab == portraitTabDanmaku {
 		p.panel = panelDanmaku
 	} else {
@@ -1835,7 +1831,11 @@ func (s *shell) portraitHeader(p *playerState, tabs []int, active int) {
 			style.Padding(14, 16, 2, 16), style.SingleLine(true), style.MaxLines(1),
 		)
 		if len(tabs) > 1 {
-			const navPadX, navGap float32 = 16, 22
+			const (
+				navPadX float32 = 16
+				navGap  float32 = 22
+				tabPadX float32 = navGap / 2
+			)
 			rateBadge := ""
 			if p.rate > 0 && math.Abs(p.rate-1) >= 0.01 {
 				rateBadge = playerRateText(p.rate)
@@ -1844,18 +1844,21 @@ func (s *shell) portraitHeader(p *playerState, tabs []int, active int) {
 			hasSkipDot := len(line.Episodes) > 1 && rateBadge == "" && p.hasSkipMarkers() && p.skipActive()
 			hasDmDot := len(p.dmRaw) > 0 && p.dmPrefs.Enabled
 
-			// Measure tab centers for the sliding coral indicator.
+			// Measure each tab center using its rendered label style. Using
+			// padding on the tabs instead of row gap keeps the same visual
+			// spacing (22pt) while expanding tap targets and removing dead gaps.
 			if p.portraitTabCenters == nil {
 				p.portraitTabCenters = make(map[int]float32, len(tabs))
 			}
 			var sigBuf strings.Builder
-			cursor := navPadX
-			for i, tab := range tabs {
-				if i > 0 {
-					cursor += navGap
-				}
+			cursor := navPadX - tabPadX
+			for _, tab := range tabs {
 				label := portraitTabLabel(tab)
-				w := c.ShapeText(label, style.Of(style.FontSize(15), style.FontWeight(style.Bold)), 0).Width + 4
+				txtStyle := style.Of(style.FontSize(14.5))
+				if tab == active {
+					txtStyle = style.Of(style.FontSize(15), style.FontWeight(style.Bold))
+				}
+				w := c.ShapeText(label, txtStyle, 0).Width + tabPadX*2
 				if tab == portraitTabSettings && rateBadge != "" {
 					bw := c.ShapeText(rateBadge, style.Of(style.FontSize(10), style.FontWeight(style.Bold)), 0).Width + 12
 					w += 4 + bw
@@ -1864,18 +1867,26 @@ func (s *shell) portraitHeader(p *playerState, tabs []int, active int) {
 				}
 				p.portraitTabCenters[tab] = cursor + w/2
 				cursor += w
-				fmt.Fprintf(&sigBuf, "%d:%.0f|", tab, w)
+				fmt.Fprintf(&sigBuf, "%d|", tab)
 			}
+			fmt.Fprintf(&sigBuf, "r=%s|s=%v|d=%v", rateBadge, hasSkipDot, hasDmDot)
 			sig := sigBuf.String()
 			targetX := p.portraitTabCenters[active]
-			if p.portraitIndAnim == nil || p.portraitIndKey != sig {
-				p.portraitIndKey = sig
-				p.portraitIndAnim = ui.NewAnimated(targetX, ui.Animation{Spring: ui.SpringOptions{Stiffness: 240, Damping: 22}})
+			ind := s.portraitTabInd
+			if ind != nil {
+				if !p.portraitIndInit || p.portraitIndKey != sig {
+					p.portraitIndInit = true
+					p.portraitIndKey = sig
+					p.portraitIndTab = active
+					ind.Jump(targetX)
+				} else if p.portraitIndTab != active || abs32(ind.Target()-targetX) > 0.5 {
+					p.portraitIndTab = active
+					ind.Set(targetX)
+				}
 			}
-			ind := p.portraitIndAnim
 
 			ui.Box().Style(style.Width(style.Fill), style.Height(40)).Children(func() {
-				ui.Row().Style(style.Width(style.Fill), style.Height(40), style.Padding(0, navPadX), style.Gap(navGap), style.Align(style.Center)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Height(40), style.Padding(0, navPadX-tabPadX), style.Align(style.Center)).Children(func() {
 					for _, tab := range tabs {
 						tab := tab
 						on := tab == active
@@ -1886,7 +1897,7 @@ func (s *shell) portraitHeader(p *playerState, tabs []int, active int) {
 							fg = colText
 							size = 15
 						}
-						item := ui.Row().Style(style.Height(40), style.Padding(0, 2), style.Align(style.Center), style.Gap(4), style.NoShrink(true)).
+						item := ui.Row().Style(style.Height(40), style.Padding(0, tabPadX), style.Align(style.Center), style.Gap(4), style.NoShrink(true)).
 							Role(ui.RoleButton).Label(portraitTabAccessLabel(tab))
 						item.Children(func() {
 							txt := ui.Text(label).Style(style.FontSize(size), style.TextColor(fg), style.SingleLine(true))
@@ -1908,15 +1919,18 @@ func (s *shell) portraitHeader(p *playerState, tabs []int, active int) {
 						}))
 					}
 				})
-				indBar := ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0), style.Height(4)).PassThrough(true)
-				ui.Effect(func() {
-					ind.Get()
-					indBar.Repaint()
-				})
-				indBar.Draw(func(paint *ui.Painter, r ui.Rect) {
-					cx := ind.Peek()
-					paint.Fill(ui.Rect{X: r.X + cx - 9, Y: r.Y, W: 18, H: 3}, colAccent, 1.5)
-				})
+				if ind != nil {
+					ui.Box().Style(
+						style.Position(style.Absolute), style.Left(-9), style.Bottom(1),
+						style.Width(18), style.Height(3), style.Radius(1.5), style.Background(colAccent),
+						ui.LivePose(ui.AnimatedPose{X: ind}),
+					).PassThrough(true)
+				} else {
+					ui.Box().Style(
+						style.Position(style.Absolute), style.Left(targetX-9), style.Bottom(1),
+						style.Width(18), style.Height(3), style.Radius(1.5), style.Background(colAccent),
+					).PassThrough(true)
+				}
 			})
 		}
 	})

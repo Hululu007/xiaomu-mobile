@@ -37,6 +37,8 @@ type shell struct {
 	pageAt                                *ui.Animated
 	pageGoal                              *ui.Signal[int]
 	pressScale                            [5]*ui.Animated
+	portraitTabInd                        *ui.Animated
+	detailTabInd                          *ui.Animated
 	settingsOver                          *ui.Signal[bool]
 	returnTab                             int
 	dragOn, dragLocked                    bool

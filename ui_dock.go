@@ -55,6 +55,9 @@ func (s *shell) prepareDockMotion() {
 	for i := range s.pressScale {
 		s.pressScale[i] = ui.NewAnimated(1, ui.Animation{Spring: pressOutSpring})
 	}
+	tabIndAnim := ui.Animation{Spring: ui.SpringOptions{Stiffness: 240, Damping: 22}}
+	s.portraitTabInd = ui.NewAnimated(0, tabIndAnim)
+	s.detailTabInd = ui.NewAnimated(0, tabIndAnim)
 	over := len(s.private.servers) > 0 && s.tab == tabSettings
 	s.settingsOver = ui.NewSignal(over)
 	if over && s.dockIndex(s.returnTab) < 0 {
