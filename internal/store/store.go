@@ -20,7 +20,7 @@ import (
 )
 
 // SchemaVersion is the current schema version this build migrates to.
-const SchemaVersion = 4
+const SchemaVersion = 5
 
 // Store is a handle to the local database.
 type Store struct {
@@ -85,6 +85,29 @@ var migrations = map[int][]string{
 		)`,
 		`INSERT INTO site_episode_progress (history_id, line, episode, position, duration)
 			SELECT id, line, episode, position, duration FROM history WHERE kind = 'site' AND (position > 0 OR duration > 0)`,
+	},
+	5: {
+		`CREATE TABLE IF NOT EXISTS source_health (
+			entry_key TEXT PRIMARY KEY,
+			consecutive_failures INTEGER NOT NULL DEFAULT 0,
+			total_failures INTEGER NOT NULL DEFAULT 0,
+			total_successes INTEGER NOT NULL DEFAULT 0,
+			last_failure_at INTEGER NOT NULL DEFAULT 0,
+			last_success_at INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS skip_markers (
+			scope_key TEXT PRIMARY KEY,
+			name_key TEXT NOT NULL,
+			entry_key TEXT NOT NULL DEFAULT '',
+			intro_sec REAL NOT NULL DEFAULT 0,
+			outro_sec REAL NOT NULL DEFAULT 0,
+			enabled INTEGER NOT NULL DEFAULT 1,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS skip_markers_name ON skip_markers(name_key)`,
 	},
 }
 

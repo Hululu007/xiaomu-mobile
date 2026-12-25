@@ -98,11 +98,14 @@ type settingsState struct {
 
 	pan []app.PanProviderState
 
-	danmakuSize    float64
-	danmakuDensity float64 // 0–100 slider (stored as ""/low/high)
-	danmakuProtect bool
-	quality        int
-	autoNext       bool
+	danmakuSize       float64
+	danmakuDensity    float64 // 0–100 slider (stored as ""/low/high)
+	danmakuProtect    bool
+	quality           int
+	autoNext          bool
+	autoFailover      bool
+	startupTimeoutSec int
+	skipIntroOutro    bool
 
 	aboutOpen bool
 	notice    string
@@ -136,6 +139,8 @@ func (s *shell) loadSettings() {
 		configs, counts, err := s.fetchConfigsWithCounts(nil)
 		liveSources, _ := s.svc.LiveSources()
 		protect, autoNext := false, true
+		autoFailover, skipIntroOutro := true, true
+		startupTimeoutSec := app.DefaultStartupTimeoutSec
 		size := danmakuDefaultSize
 		density, quality := "", ""
 		if s.svc != nil {
@@ -144,7 +149,11 @@ func (s *shell) loadSettings() {
 			_, _ = s.svc.GetSetting(app.SettingDanmakuDensity, &density)
 			_, _ = s.svc.GetSetting(app.SettingPlaybackQuality, &quality)
 			_, _ = s.svc.GetSetting(settingAutoNext, &autoNext)
+			_, _ = s.svc.GetSetting(app.SettingAutoFailover, &autoFailover)
+			_, _ = s.svc.GetSetting(app.SettingStartupTimeoutSec, &startupTimeoutSec)
+			_, _ = s.svc.GetSetting(app.SettingSkipIntroOutro, &skipIntroOutro)
 		}
+		startupTimeoutSec = app.NormalizeStartupTimeoutSec(startupTimeoutSec)
 		s.update(func() {
 			s.settings.loading = false
 			if err != nil {
@@ -160,6 +169,9 @@ func (s *shell) loadSettings() {
 			s.settings.danmakuDensity = densityPctFromValue(density)
 			s.settings.quality = qualityIndex(quality)
 			s.settings.autoNext = autoNext
+			s.settings.autoFailover = autoFailover
+			s.settings.startupTimeoutSec = startupTimeoutSec
+			s.settings.skipIntroOutro = skipIntroOutro
 		})
 	})
 }
@@ -1868,6 +1880,27 @@ func (s *shell) playbackSheet() {
 		})
 		s.switchOptRow("自动下一集", &s.settings.autoNext, func(on bool) {
 			s.saveSetting(settingAutoNext, on)
+		})
+		s.switchOptRow("播放失败自动换源", &s.settings.autoFailover, func(on bool) {
+			s.saveSetting(app.SettingAutoFailover, on)
+		})
+		ui.Column().Style(style.Width(style.Fill), style.Gap(6), style.Padding(8, 0, 4, 0)).Children(func() {
+			fieldLabel("起播超时阈值（超时自动换源）")
+			curTimeout := app.NormalizeStartupTimeoutSec(s.settings.startupTimeoutSec)
+			ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(8)).Children(func() {
+				for _, sec := range startupTimeoutOptions {
+					sec := sec
+					chip(fmt.Sprintf("%d秒", sec), curTimeout == sec).OnClick(s.action(func() {
+						if s.settings.startupTimeoutSec != sec {
+							s.settings.startupTimeoutSec = sec
+							s.saveSetting(app.SettingStartupTimeoutSec, sec)
+						}
+					}))
+				}
+			})
+		})
+		s.switchOptRow("自动跳过片头片尾", &s.settings.skipIntroOutro, func(on bool) {
+			s.saveSetting(app.SettingSkipIntroOutro, on)
 		})
 		// 网盘画质偏好 is an implementation addition (not in the
 		// prototype sheet), kept at the end.

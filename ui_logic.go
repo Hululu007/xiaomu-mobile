@@ -154,13 +154,15 @@ func hotMeta(s douban.Subject) string {
 // searchGroup is one site's slice of a SearchAll stream: either its
 // videos or its normalized failure, rendered under the site's name.
 type searchGroup struct {
-	Site      string
-	Entry     library.Entry
-	Latency   time.Duration // the site's response time (search 测速）
-	Videos    []searchVideo
-	Failure   string // human wording, "" on success
-	Timeout   bool   // failure was the timeout class (status line count)
-	Untrusted bool   // failure was an untrusted JAR package
+	Site                string
+	Entry               library.Entry
+	Latency             time.Duration // the site's response time (search 测速）
+	Videos              []searchVideo
+	Failure             string // human wording, "" on success
+	Timeout             bool   // failure was the timeout class (status line count)
+	Untrusted           bool   // failure was an untrusted JAR package
+	ConsecutiveFailures int
+	Degraded            bool
 }
 
 type searchVideo struct {
@@ -188,12 +190,16 @@ func searchGroupOf(r library.SiteResult) searchGroup {
 // search results: tap opens the detail page on that source, with
 // the whole group available for in-detail source switching.
 type titleSource struct {
-	Entry   library.Entry
-	VideoID string
-	Label   string // site label
-	Remarks string
-	Latency time.Duration
-	Fastest bool
+	Entry               library.Entry
+	VideoID             string
+	Label               string // site label
+	Remarks             string
+	Latency             time.Duration
+	Fastest             bool
+	ConsecutiveFailures int
+	Degraded            bool
+	Preferred           bool
+	PreferredLine       string
 }
 
 // titleGroup is one title with every source that returned it
@@ -209,12 +215,29 @@ type titleGroup struct {
 // Failed sites keep their own failure lines (the view renders them
 // below the groups). Title order follows first appearance.
 func titleGroupsOf(groups []searchGroup) []titleGroup {
+	return titleGroupsWithHealth(groups, nil, nil, time.Now())
+}
+
+func safeEntryKey(e library.Entry) string {
+	if e.Config == nil {
+		return ""
+	}
+	return e.Key()
+}
+
+// titleGroupsWithHealth applies source health demotion and remembered
+// preferred-source ranking on top of latency sorting.
+func titleGroupsWithHealth(groups []searchGroup, health map[string]store.SourceHealth, memory map[string]store.SourceMemory, now time.Time) []titleGroup {
 	var order []string
 	byKey := map[string]*titleGroup{}
 	for _, g := range groups {
 		if g.Failure != "" {
 			continue
 		}
+		entryKey := safeEntryKey(g.Entry)
+		h := health[entryKey]
+		degraded := g.Degraded || app.IsSourceDegraded(h, now)
+		failCount := max(g.ConsecutiveFailures, h.ConsecutiveFailures)
 		for _, v := range g.Videos {
 			key := store.NameKey(v.Title)
 			tg, ok := byKey[key]
@@ -226,9 +249,17 @@ func titleGroupsOf(groups []searchGroup) []titleGroup {
 			if tg.Pic == "" {
 				tg.Pic = v.Pic
 			}
+			mem := memory[key]
+			preferred := !degraded && mem.PreferredEntryKey != "" && mem.PreferredEntryKey == entryKey
+			prefLine := ""
+			if preferred {
+				prefLine = mem.PreferredLine
+			}
 			tg.Sources = append(tg.Sources, titleSource{
 				Entry: g.Entry, VideoID: v.VideoID, Label: g.Site,
 				Remarks: v.Remarks, Latency: g.Latency,
+				ConsecutiveFailures: failCount, Degraded: degraded,
+				Preferred: preferred, PreferredLine: prefLine,
 			})
 		}
 	}
@@ -236,13 +267,59 @@ func titleGroupsOf(groups []searchGroup) []titleGroup {
 	for _, key := range order {
 		tg := byKey[key]
 		sort.SliceStable(tg.Sources, func(i, j int) bool {
-			return tg.Sources[i].Latency < tg.Sources[j].Latency
+			a, b := tg.Sources[i], tg.Sources[j]
+			if a.Degraded != b.Degraded {
+				return !a.Degraded
+			}
+			if !a.Degraded && a.Preferred != b.Preferred {
+				return a.Preferred
+			}
+			if a.Degraded && a.ConsecutiveFailures != b.ConsecutiveFailures {
+				return a.ConsecutiveFailures < b.ConsecutiveFailures
+			}
+			return a.Latency < b.Latency
 		})
 		if len(tg.Sources) > 1 {
-			tg.Sources[0].Fastest = true
+			fastestIdx := -1
+			for i, src := range tg.Sources {
+				if src.Degraded {
+					continue
+				}
+				if fastestIdx < 0 || src.Latency < tg.Sources[fastestIdx].Latency {
+					fastestIdx = i
+				}
+			}
+			if fastestIdx >= 0 {
+				tg.Sources[fastestIdx].Fastest = true
+			}
 		}
 		out = append(out, *tg)
 	}
+	return out
+}
+
+// searchGroupsWithHealth annotates and orders search groups so repeatedly
+// failing sources are demoted behind healthy ones.
+func searchGroupsWithHealth(groups []searchGroup, health map[string]store.SourceHealth, now time.Time) []searchGroup {
+	out := make([]searchGroup, len(groups))
+	copy(out, groups)
+	for i := range out {
+		if entryKey := safeEntryKey(out[i].Entry); entryKey != "" {
+			h := health[entryKey]
+			if app.IsSourceDegraded(h, now) {
+				out[i].Degraded = true
+			}
+			if h.ConsecutiveFailures > out[i].ConsecutiveFailures {
+				out[i].ConsecutiveFailures = h.ConsecutiveFailures
+			}
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Degraded != out[j].Degraded {
+			return !out[i].Degraded
+		}
+		return false
+	})
 	return out
 }
 

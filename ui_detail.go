@@ -21,12 +21,16 @@ import (
 
 // detailSource is one site's offer of the title being viewed.
 type detailSource struct {
-	configID int64
-	entry    library.Entry
-	videoID  string
-	label    string
-	latency  time.Duration
-	fastest  bool
+	configID            int64
+	entry               library.Entry
+	videoID             string
+	label               string
+	latency             time.Duration
+	fastest             bool
+	degraded            bool
+	consecutiveFailures int
+	preferred           bool
+	preferredLine       string
 }
 
 const detailEpisodeDoubleTapDelay = 300 * time.Millisecond
@@ -94,10 +98,23 @@ func (s *shell) findDetailSources(d *detailState) {
 	d.err = ""
 	title := d.hint
 	d.findCancel = background(func(ctx context.Context) {
+		health := s.svc.SourceHealthMap()
+		prefEntry, prefLine, _ := s.svc.PreferredSource(title)
+		now := time.Now()
 		err := s.svc.LookupTitleSources(ctx, title, func(match app.TitleMatch) {
+			entryKey := safeEntryKey(match.Entry)
+			h := health[entryKey]
+			degraded := app.IsSourceDegraded(h, now)
+			preferred := !degraded && prefEntry != "" && prefEntry == entryKey
+			pLine := ""
+			if preferred {
+				pLine = prefLine
+			}
 			src := detailSource{
 				configID: match.ConfigID, entry: match.Entry, videoID: string(match.Video.ID),
 				label: match.Entry.Label(), latency: match.Latency,
+				degraded: degraded, consecutiveFailures: h.ConsecutiveFailures,
+				preferred: preferred, preferredLine: pLine,
 			}
 			s.update(func() {
 				if s.detail != d || ctx.Err() != nil {
@@ -167,6 +184,11 @@ func (s *shell) loadDetail(d *detailState, keepEpisode string) {
 			d.detail = detail
 			d.resume, d.hasResume = resume, hasResume
 			d.lineIdx, d.epIdx = resumeSelection(detail, resume, hasResume)
+			if !hasResume && src.preferredLine != "" {
+				if li := lineIndexByName(detail, src.preferredLine); li >= 0 {
+					d.lineIdx = li
+				}
+			}
 			if keepEpisode != "" {
 				if ei := episodeIndexByName(d.currentEpisodes(), keepEpisode); ei >= 0 {
 					d.epIdx = ei
@@ -637,6 +659,9 @@ func (s *shell) sourcesSection(d *detailState) {
 				label := src.label
 				if ms := latencyText(src.latency); ms != "" {
 					label += " " + ms
+				}
+				if src.degraded {
+					label += " · 连续失败"
 				}
 				chip(label, i == d.srcIdx).Style(style.Height(detailChipH)).OnClick(s.action(func() {
 					if i != d.srcIdx {
