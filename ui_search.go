@@ -12,12 +12,14 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/arixbit/xiaomu-mobile/internal/library"
 	"github.com/arixbit/xiaomu-mobile/internal/logging"
+	"github.com/arixbit/xiaomu-mobile/internal/store"
 )
 
 const (
@@ -42,9 +44,12 @@ type searchState struct {
 	total        int // enabled sites in the current config (status line)
 
 	resultGroupCount int
+	resultGroups     []searchGroup
 	resultTitles     []titleGroup
 	resultRows       [2][]searchResultRow
 	scroll           [2]*ui.ScrollState
+	health           map[string]store.SourceHealth
+	memory           map[string]store.SourceMemory
 
 	history       []string
 	historyLoaded bool
@@ -59,8 +64,10 @@ func (q *searchState) prepareResults() {
 	if q.resultGroupCount == len(q.groups) {
 		return
 	}
+	now := time.Now()
 	q.resultGroupCount = len(q.groups)
-	q.resultTitles = titleGroupsOf(q.groups)
+	q.resultGroups = searchGroupsWithHealth(q.groups, q.health, now)
+	q.resultTitles = titleGroupsWithHealth(q.groups, q.health, q.memory, now)
 	q.resultRows = [2][]searchResultRow{}
 	for i, title := range q.resultTitles {
 		q.resultRows[searchModeAgg] = append(q.resultRows[searchModeAgg], searchResultRow{i, -1})
@@ -68,7 +75,7 @@ func (q *searchState) prepareResults() {
 			q.resultRows[searchModeAgg] = append(q.resultRows[searchModeAgg], searchResultRow{i, j})
 		}
 	}
-	for i, group := range q.groups {
+	for i, group := range q.resultGroups {
 		q.resultRows[searchModeSrc] = append(q.resultRows[searchModeSrc], searchResultRow{i, -1})
 		for j := range group.Videos {
 			q.resultRows[searchModeSrc] = append(q.resultRows[searchModeSrc], searchResultRow{i, j})
@@ -125,13 +132,18 @@ func (s *shell) runSearch() {
 	s.search.searchDone = false
 	s.search.groups = nil
 	s.search.resultGroupCount = -1
+	s.search.resultGroups = nil
 	s.search.resultTitles = nil
 	s.search.resultRows = [2][]searchResultRow{}
 	s.search.scroll = [2]*ui.ScrollState{}
+	s.search.health = nil
+	s.search.memory = nil
 	s.search.total, s.search.searchCfgID = 0, 0
 	s.search.searchErr = ""
 	s.search.submitted = keyword
 	s.search.searchCancel = background(func(ctx context.Context) {
+		health := s.svc.SourceHealthMap()
+		memory := s.svc.SourceMemoryMap()
 		if cfg, err := s.svc.CurrentConfig(); err == nil {
 			sites, _ := s.svc.Sites(cfg.ID)
 			enabled := 0
@@ -146,6 +158,18 @@ func (s *shell) runSearch() {
 				}
 				s.search.searchCfgID = cfg.ID
 				s.search.total = enabled
+				s.search.health = health
+				s.search.memory = memory
+				s.search.resultGroupCount = -1
+			})
+		} else {
+			s.update(func() {
+				if ctx.Err() != nil {
+					return
+				}
+				s.search.health = health
+				s.search.memory = memory
+				s.search.resultGroupCount = -1
 			})
 		}
 		err := s.svc.SearchAll(ctx, keyword, func(r library.SiteResult) {
@@ -262,7 +286,7 @@ func (s *shell) searchResults() {
 	q.prepareResults()
 	mode := q.mode
 	rows := q.resultRows[mode]
-	groups, titles := q.groups, q.resultTitles
+	groups, titles := q.resultGroups, q.resultTitles
 	indexedList(len(rows)+2, func(i int) {
 		switch {
 		case i == 0:
@@ -385,6 +409,8 @@ func (s *shell) searchSourceRowOpen(tg titleGroup, idx int) {
 		sources = append(sources, detailSource{
 			configID: s.search.searchCfgID, entry: ts.Entry, videoID: ts.VideoID,
 			label: ts.Label, latency: ts.Latency, fastest: ts.Fastest,
+			degraded: ts.Degraded, consecutiveFailures: ts.ConsecutiveFailures,
+			preferred: ts.Preferred, preferredLine: ts.PreferredLine,
 		})
 	}
 	s.openDetail(sources, idx, tg.Title)
@@ -398,8 +424,27 @@ func (s *shell) searchSourceRow(tg titleGroup, idx int, src titleSource) {
 		row.Style(style.BorderWidth(0, 0, 1, 0), style.BorderColor(colLine))
 	}
 	row.Children(func() {
+		labelColor := colText
+		if src.Degraded {
+			labelColor = colMuted
+		}
 		ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(func() {
-			ui.Text(src.Label).Style(style.FontSize(13), style.TextColor(colText), style.SingleLine(true), style.MaxLines(1))
+			ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+				ui.Text(src.Label).Style(style.FontSize(13), style.TextColor(labelColor), style.SingleLine(true), style.MaxLines(1), style.Shrink(1), style.MinWidth(0))
+				if src.Degraded {
+					ui.Text("连续失败").Style(
+						style.FontSize(10), style.TextColor(colAccentLt),
+						style.Background(colAccentSft), style.Radius(6),
+						style.Padding(1, 5), style.NoShrink(true),
+					)
+				} else if src.Preferred {
+					ui.Text("上次可用").Style(
+						style.FontSize(10), style.TextColor(colOK),
+						style.Background(style.RGBA(62, 207, 142, 0.14)), style.Radius(6),
+						style.Padding(1, 5), style.NoShrink(true),
+					)
+				}
+			})
 			if src.Remarks != "" {
 				ui.Text(src.Remarks).Style(style.FontSize(11), style.TextColor(colMuted), style.SingleLine(true), style.MaxLines(1))
 			}
@@ -408,7 +453,7 @@ func (s *shell) searchSourceRow(tg titleGroup, idx int, src titleSource) {
 		if ms != "" {
 			col := colMuted
 			text := ms
-			if src.Fastest {
+			if src.Fastest && !src.Degraded {
 				col = colOK
 				text += " ·最快"
 			}
@@ -433,8 +478,20 @@ func (s *shell) searchGroupedRow(g searchGroup, item int) {
 				status += " · " + ms
 			}
 		}
-		ui.Row().Style(style.Width(style.Fill), style.Padding(14, 16, 4, 16), style.Align(style.Center)).Children(func() {
-			ui.Text(g.Site).Style(style.FontSize(14), style.FontWeight(style.Bold), style.TextColor(colText), style.Grow(1), style.Basis(0), style.SingleLine(true), style.MaxLines(1))
+		nameColor := colText
+		if g.Degraded {
+			nameColor = colMuted
+		}
+		ui.Row().Style(style.Width(style.Fill), style.Padding(14, 16, 4, 16), style.Gap(6), style.Align(style.Center)).Children(func() {
+			ui.Text(g.Site).Style(style.FontSize(14), style.FontWeight(style.Bold), style.TextColor(nameColor), style.Shrink(1), style.MinWidth(0), style.SingleLine(true), style.MaxLines(1))
+			if g.Degraded {
+				ui.Text("连续失败").Style(
+					style.FontSize(10), style.TextColor(colAccentLt),
+					style.Background(colAccentSft), style.Radius(6),
+					style.Padding(1, 5), style.NoShrink(true),
+				)
+			}
+			ui.Box().Style(style.Grow(1), style.Basis(0))
 			ui.Text(status).Style(style.FontSize(12), style.TextColor(colMuted), style.MaxWidth(style.Percent(50)), style.NoShrink(true), style.SingleLine(true), style.MaxLines(1))
 		})
 		return
@@ -446,6 +503,7 @@ func (s *shell) searchGroupedRow(g searchGroup, item int) {
 		s.openDetail([]detailSource{{
 			configID: s.search.searchCfgID, entry: g.Entry, videoID: v.VideoID,
 			label: g.Site, latency: g.Latency,
+			degraded: g.Degraded, consecutiveFailures: g.ConsecutiveFailures,
 		}}, 0, v.Title)
 	}))
 }

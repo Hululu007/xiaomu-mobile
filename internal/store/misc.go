@@ -256,6 +256,43 @@ func (s *Store) GetLatency(entryKey string) (ms int64, measuredAt int64, found b
 	return ms, measuredAt, err == nil, err
 }
 
+// ListLatencies returns all stored source latencies keyed by entry_key.
+func (s *Store) ListLatencies() (map[string]int64, error) {
+	rows, err := s.db.Query("SELECT entry_key, ms FROM source_latency")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]int64)
+	for rows.Next() {
+		var key string
+		var ms int64
+		if err := rows.Scan(&key, &ms); err != nil {
+			return nil, err
+		}
+		out[key] = ms
+	}
+	return out, rows.Err()
+}
+
+// ListSourceMemories returns all remembered title source preferences keyed by name_key.
+func (s *Store) ListSourceMemories() (map[string]SourceMemory, error) {
+	rows, err := s.db.Query(`SELECT name_key, preferred_entry_key, preferred_line, records, updated_at FROM source_memory`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]SourceMemory)
+	for rows.Next() {
+		var m SourceMemory
+		if err := rows.Scan(&m.NameKey, &m.PreferredEntryKey, &m.PreferredLine, &m.RecordsJSON, &m.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out[m.NameKey] = m
+	}
+	return out, rows.Err()
+}
+
 // SourceMemoryLimit caps source_memory rows (desktop limit 200).
 const SourceMemoryLimit = 200
 

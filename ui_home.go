@@ -323,19 +323,32 @@ func (s *shell) resumeCard(card cwCard) {
 // Find alternatives in the background while the saved source opens.
 func (s *shell) findResumeSources(p *playerState, title string) {
 	p.resumeLookupCancel = background(func(ctx context.Context) {
+		health := s.svc.SourceHealthMap()
+		prefEntry, prefLine, _ := s.svc.PreferredSource(title)
+		now := time.Now()
 		s.svc.ResumeTitleSources(ctx, title, func(match app.TitleMatch) {
+			ek := safeEntryKey(match.Entry)
+			h := health[ek]
+			degraded := app.IsSourceDegraded(h, now)
+			preferred := !degraded && prefEntry != "" && prefEntry == ek
+			pLine := ""
+			if preferred {
+				pLine = prefLine
+			}
 			s.update(func() {
 				if s.player != p || p.closing || ctx.Err() != nil {
 					return
 				}
 				for _, source := range p.sources {
-					if source.configID == match.ConfigID && source.entry.Key() == match.Entry.Key() {
+					if source.configID == match.ConfigID && safeEntryKey(source.entry) == ek {
 						return
 					}
 				}
 				p.sources = append(p.sources, detailSource{
 					configID: match.ConfigID, entry: match.Entry, videoID: string(match.Video.ID),
 					label: match.Entry.Label(), latency: match.Latency,
+					degraded: degraded, consecutiveFailures: h.ConsecutiveFailures,
+					preferred: preferred, preferredLine: pLine,
 				})
 			})
 		})

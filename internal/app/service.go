@@ -189,7 +189,12 @@ func (s *Service) scanSearch(ctx context.Context, keyword string, record bool, e
 		Query:       keyword,
 		Interactive: true,
 		Opener:      s.opener,
-	}, func(r library.SiteResult) { emit(configID, r) })
+	}, func(r library.SiteResult) {
+		if r.Failure == nil && r.Duration > 0 {
+			s.RecordSourceLatency(r.Entry.Key(), r.Duration)
+		}
+		emit(configID, r)
+	})
 }
 
 // DoubanFeed serves one discovery list （实时热门 / 豆瓣榜单） with the

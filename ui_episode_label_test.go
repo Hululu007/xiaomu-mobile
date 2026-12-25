@@ -13,61 +13,50 @@ import (
 )
 
 func TestDetailEpisodeDoubleTapPlaysSelection(t *testing.T) {
-	for _, layout := range []struct {
-		name string
-		open bool
-	}{
-		{name: "scrolling row"},
-		{name: "expanded grid", open: true},
-	} {
-		t.Run(layout.name, func(t *testing.T) {
-			s := fakeShell()
-			s.svc = &app.Service{}
-			s.playback = playback.New(nil, "")
-			d := &detailState{
-				epsOpen: layout.open,
-				detail: catalog.Detail{Sources: []catalog.Source{{Name: "线路一", Episodes: []catalog.Episode{
-					{Name: "第1集"}, {Name: "第2集"}, {Name: "第3集"}, {Name: "第4集"},
-				}}}},
-				resume:    store.History{Episode: "第4集", Line: "线路一", Position: 48},
-				hasResume: true,
-			}
-			tt := ui.NewTester(func() { s.episodesSection(d) }, 390, 300)
-			tapAt := func(rect ui.Rect) {
-				x, y := rect.X+rect.W/2, rect.Y+rect.H/2
-				tt.FingerDown(ui.Point{X: x, Y: y})
-				tt.FingerUp(ui.Point{X: x, Y: y})
-			}
-			find := func(label string) ui.Rect {
-				t.Helper()
-				rect, ok := tt.Find(label)
-				if !ok {
-					t.Fatalf("missing episode %s", label)
-				}
-				return rect
-			}
+	s := fakeShell()
+	s.svc = &app.Service{}
+	s.playback = playback.New(nil, "")
+	d := &detailState{
+		detail: catalog.Detail{Sources: []catalog.Source{{Name: "线路一", Episodes: []catalog.Episode{
+			{Name: "第1集"}, {Name: "第2集"}, {Name: "第3集"}, {Name: "第4集"},
+		}}}},
+		resume:    store.History{Episode: "第4集", Line: "线路一", Position: 48},
+		hasResume: true,
+	}
+	tt := ui.NewTester(func() { s.episodesSection(d) }, 390, 300)
+	tapAt := func(rect ui.Rect) {
+		x, y := rect.X+rect.W/2, rect.Y+rect.H/2
+		tt.FingerDown(ui.Point{X: x, Y: y})
+		tt.FingerUp(ui.Point{X: x, Y: y})
+	}
+	find := func(label string) ui.Rect {
+		t.Helper()
+		rect, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("missing episode %s", label)
+		}
+		return rect
+	}
 
-			tapAt(find("2"))
-			if s.player != nil || d.epIdx != 1 {
-				t.Fatal("one tap should select episode 2")
-			}
-			tt.Advance(100 * time.Millisecond)
-			chip := find("4")
-			tapAt(chip)
-			if s.player != nil || d.epIdx != 3 {
-				t.Fatal("quick taps on different episodes should only change the selection")
-			}
-			tt.Advance(detailEpisodeDoubleTapDelay + time.Millisecond)
-			tapAt(chip)
-			if s.player != nil || d.epIdx != 3 {
-				t.Fatal("two taps outside the double-tap window should only select the episode")
-			}
-			tt.Advance(100 * time.Millisecond)
-			tapAt(chip)
-			if p := s.player; p == nil || p.epIdx != 3 || p.startPos != 48 {
-				t.Fatal("a double tap should open episode 4 at its saved position")
-			}
-		})
+	tapAt(find("2"))
+	if s.player != nil || d.epIdx != 1 {
+		t.Fatal("one tap should select episode 2")
+	}
+	tt.Advance(100 * time.Millisecond)
+	chip := find("4")
+	tapAt(chip)
+	if s.player != nil || d.epIdx != 3 {
+		t.Fatal("quick taps on different episodes should only change the selection")
+	}
+	tt.Advance(detailEpisodeDoubleTapDelay + time.Millisecond)
+	tapAt(chip)
+	if s.player != nil || d.epIdx != 3 {
+		t.Fatal("two taps outside the double-tap window should only select the episode")
+	}
+	tt.Advance(100 * time.Millisecond)
+	tapAt(chip)
+	if p := s.player; p == nil || p.epIdx != 3 || p.startPos != 48 {
+		t.Fatal("a double tap should open episode 4 at its saved position")
 	}
 }
 
@@ -177,16 +166,6 @@ func TestPortraitEpisodesFillTabletContentWidth(t *testing.T) {
 				s.player = &playerState{detail: detail}
 			}
 			tt := ui.NewTester(s.view, width, 1366)
-			stripFifth, fifthOK := tt.Find("五")
-			peek, peekOK := tt.Find("六")
-			peek = peek.Intersect(ui.Rect{X: inset, W: width - 2*inset, H: 1366})
-			if !fifthOK || !peekOK || stripFifth.Y != peek.Y || peek.W <= 0 || peek.W >= stripFifth.W ||
-				math.Abs(float64(peek.X+peek.W-(width-inset))) > 0.1 {
-				t.Fatalf("the strip should reach the right page margin with a peek of episode six: fifth %+v sixth %+v", stripFifth, peek)
-			}
-			if err := tt.Click("全部 ›"); err != nil {
-				t.Fatal(err)
-			}
 			first, firstOK := tt.Find("一")
 			fifth, fifthOK := tt.Find("五")
 			sixth, sixthOK := tt.Find("六")
@@ -279,10 +258,7 @@ func TestDatedEpisodesStayReadableOnDetailAndPlayer(t *testing.T) {
 		Sources: []catalog.Source{{Name: "线路一", Episodes: eps}},
 	}}
 	detail := ui.NewTester(s.view, 390, 844)
-	assertWideEpisodeRow(t, detail, dates, five, false)
-	if err := detail.Click("全部 ›"); err != nil || !s.detail.epsOpen {
-		t.Fatalf("全部 should expand the detail episodes: %v", err)
-	}
+	// Detail page flat-lays episodes directly without a 全部 › toggle.
 	assertWideEpisodeRow(t, detail, dates, five, true)
 
 	s.detail = nil
@@ -291,10 +267,7 @@ func TestDatedEpisodesStayReadableOnDetailAndPlayer(t *testing.T) {
 		detail: catalog.Detail{Sources: []catalog.Source{{Name: "线路一", Episodes: eps}}},
 	}
 	player := ui.NewTester(s.view, 390, 844)
-	assertWideEpisodeRow(t, player, dates, five, false)
-	if err := player.Click("全部 ›"); err != nil || !s.player.epsOpen {
-		t.Fatalf("全部 should expand the portrait player episodes: %v", err)
-	}
+	// Portrait player flat-lays episodes directly in the 选集 tab without a 全部 › toggle.
 	assertWideEpisodeRow(t, player, dates, five, true)
 }
 

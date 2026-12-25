@@ -61,8 +61,8 @@ func TestDetailPosterFadesAndFillsOneScreen(t *testing.T) {
 		t.Fatalf("poster should fade toward the page at the bottom and stay visible in the middle: low %v mid %v title %+v", low, mid, title)
 	}
 	viewport := float32(844 - 24)
-	if last.Y < title.Y || last.Y+last.H > viewport || viewport-(last.Y+last.H) > 24 {
-		t.Fatalf("collapsed detail should fill one screen, last row %+v viewport %.0f", last, viewport)
+	if last.Y < title.Y || last.Y+last.H > viewport {
+		t.Fatalf("detail movie sources and lines should fit inside the first screen, last row %+v viewport %.0f", last, viewport)
 	}
 }
 
@@ -238,8 +238,7 @@ func TestDetailShowsSourceLinesAndEpisodesOnFirstScreen(t *testing.T) {
 	var end float32
 	for _, labels := range [][]string{
 		{"示例影片"}, {"▶ 播放第1集"}, {"简介", "追剧"}, {"示例简介"},
-		{"选集"}, {"1", "2"}, {"可选源"},
-		{"示例源 A", "示例源 B"}, {"线路一", "线路二", "线路三"},
+		{"选集", "片源"}, {"1", "2"},
 	} {
 		rowEnd := end
 		for _, label := range labels {
@@ -251,8 +250,20 @@ func TestDetailShowsSourceLinesAndEpisodesOnFirstScreen(t *testing.T) {
 		}
 		end = rowEnd
 	}
+	if tt.HasText("全部 ›") {
+		t.Fatal("detail page should not render 全部 › toggles")
+	}
+	if err := tt.Click("片源"); err != nil {
+		t.Fatalf("switch to 片源 tab: %v", err)
+	}
+	if !tt.HasText("示例源 A") || !tt.HasText("示例源 B") || !tt.HasText("线路二") {
+		t.Fatal("片源 tab should display sources and lines directly")
+	}
 	if err := tt.Click("线路二"); err != nil || s.detail.lineIdx != 1 {
-		t.Fatalf("line should be selectable on the first screen: %v", err)
+		t.Fatalf("line should be selectable in 片源 tab: %v", err)
+	}
+	if err := tt.Click("选集"); err != nil {
+		t.Fatalf("switch back to 选集 tab: %v", err)
 	}
 	if err := tt.Click("2"); err != nil {
 		t.Fatal(err)
@@ -264,6 +275,12 @@ func TestDetailShowsSourceLinesAndEpisodesOnFirstScreen(t *testing.T) {
 	s.detail.loading = true
 	s.refresh()
 	tt.Frame()
+	if !tt.HasText("正在加载线路…") || tt.HasText("线路一") {
+		t.Fatal("loading should show status and hide old lines")
+	}
+	if err := tt.Click("片源"); err != nil {
+		t.Fatalf("switch to 片源 while loading: %v", err)
+	}
 	if !tt.HasText("正在加载线路…") || !tt.HasText("示例源 B") || tt.HasText("线路一") {
 		t.Fatal("switching sources should keep source choices visible while hiding old lines")
 	}
@@ -328,8 +345,14 @@ func TestDiscoveryDetailKeepsCoverAcrossLoadingStages(t *testing.T) {
 	s.refresh()
 	tt.Frame()
 	waitingForLines := tt.Image()
-	if !tt.HasText("正在加载线路…") || !tt.HasText("示例源") || !tt.HasText("选集") {
-		t.Fatal("the first source should replace its placeholder while the line and episode skeletons stay visible")
+	if !tt.HasText("正在加载线路…") || !tt.HasText("选集") || !tt.HasText("片源") {
+		t.Fatal("loading lines should keep the 选集/片源 nav strip and status visible")
+	}
+	if err := tt.Click("片源"); err != nil {
+		t.Fatalf("switch to 片源 during discovery load: %v", err)
+	}
+	if !tt.HasText("示例源") || !tt.HasText("线路") {
+		t.Fatal("the first source should replace its placeholder while the line skeleton stays visible")
 	}
 	d.detail = catalog.Detail{Name: "示例影片", Pic: sourceCover, Sources: []catalog.Source{
 		{Name: "线路一", Episodes: []catalog.Episode{{Name: "第1集"}}},
@@ -459,19 +482,13 @@ func TestDetailSourceStripScrollsThroughFourteenSources(t *testing.T) {
 	if !ok || first.W == 0 || first.H == 0 {
 		t.Fatalf("the first source should be visible: %+v", first)
 	}
-	if last, ok := tt.Find("示例源 14"); ok && last.W > 0 && last.X < 304 {
-		t.Fatalf("the last source should start outside the viewport: %+v", last)
+	if last, ok := tt.Find("示例源 14"); ok && last.Y+last.H <= 544 {
+		t.Fatalf("the last source should start below the fold: %+v", last)
 	}
-	y := first.Y + first.H/2
-	for range 10 {
-		tt.FingerDown(ui.Point{X: 285, Y: y})
-		tt.FingerMove(ui.Point{X: 188, Y: y})
-		tt.FingerMove(ui.Point{X: 70, Y: y})
-		tt.FingerUp(ui.Point{X: 70, Y: y})
-	}
+	tt.Scroll(ui.Point{X: 160, Y: 400}, 0, 1200)
 	last, ok := tt.Find("示例源 14")
-	if !ok || last.W <= 0 || last.Y != first.Y || last.X+last.W > 304 || s.detail.srcIdx != 0 {
-		t.Fatalf("horizontal swipes should reveal the last source without selecting one: %+v", last)
+	if !ok || last.W <= 0 || last.Y < 42 || last.Y+last.H > 544 || s.detail.srcIdx != 0 {
+		t.Fatalf("vertical scrolling should reveal the last source without selecting one: %+v", last)
 	}
 }
 
@@ -514,16 +531,28 @@ func TestFullscreenControlsAndPanelsStayReachable(t *testing.T) {
 			if !backOK || !closeOK || back.Y != close.Y || back.H != close.H {
 				t.Fatalf("the episode drawer and back button should share the top row: back %+v, close %+v", back, close)
 			}
-			if !tt.HasText("可选源") || !tt.HasText("原片源") || !tt.HasText("备用片源") {
-				t.Fatal("the landscape episode drawer should expose the saved and alternative sources")
+			if err := tt.Click("片源"); err != nil {
+				t.Fatalf("switch to landscape 片源 tab: %v", err)
+			}
+			if !tt.HasText("原片源") || !tt.HasText("备用片源") || tt.HasText("全部 ›") {
+				t.Fatal("the landscape 片源 sub-tab should list sources directly without 全部 ›")
 			}
 		}
 	}
 	if err := tt.Click("倍速"); err != nil {
 		t.Fatal(err)
 	}
-	if s.player.panel != panelNone || s.player.rate != 1.25 {
-		t.Fatalf("speed should cycle in place, panel %d rate %v", s.player.panel, s.player.rate)
+	if s.player.panel != panelMore || s.player.landscapeMoreTab != landscapeMoreSettings {
+		t.Fatalf("tapping 倍速 in landscape should open the 设置 drawer tab, panel=%d tab=%d", s.player.panel, s.player.landscapeMoreTab)
+	}
+	if err := tt.Click("1.25x"); err != nil {
+		t.Fatal(err)
+	}
+	if s.player.rate != 1.25 {
+		t.Fatalf("speed choice did not apply: rate %v", s.player.rate)
+	}
+	if err := tt.Click("关闭面板"); err != nil {
+		t.Fatal(err)
 	}
 	back, _ := tt.Find("快退10秒")
 	play, _ := tt.Find("播放")
@@ -576,7 +605,7 @@ func TestLandscapePlayerButtonsShowPressFeedback(t *testing.T) {
 
 func TestDetailEpisodeStripFitsFiveAndFollowsResume(t *testing.T) {
 	s := fakeShell()
-	eps := make([]catalog.Episode, 24)
+	eps := make([]catalog.Episode, 60)
 	for i := range eps {
 		eps[i].Name = fmt.Sprintf("第%d集", i+1)
 	}
@@ -588,16 +617,16 @@ func TestDetailEpisodeStripFitsFiveAndFollowsResume(t *testing.T) {
 		},
 	}
 	tt := ui.NewTester(s.view, 390, 844)
+	tt.Scroll(ui.Point{X: 195, Y: 600}, 0, 400)
 	current, ok := tt.Find("20")
 	if !ok || current.X < 16 || current.X+current.W > 374 {
-		t.Fatalf("the resumed episode should sit inside the five-wide row: %+v", current)
+		t.Fatalf("the resumed episode should sit inside the five-column grid: %+v", current)
 	}
-	if first, found := tt.Find("1"); found && first.X+first.W > 16 && first.W > 0 {
-		t.Fatalf("episode 1 should have scrolled out of the resumed row: %+v", first)
+	if !tt.HasText("1–50") || !tt.HasText("51–60") {
+		t.Fatal("over-50-episode detail should expose range selectors 1–50 and 51–60")
 	}
-	sixth, found := tt.Find("6")
-	if found && sixth.W > 0 && sixth.X < 374 && sixth.X+sixth.W > 16 {
-		t.Fatalf("a sixth square should not peek into the row: %+v", sixth)
+	if tt.HasExactText("51") {
+		t.Fatal("episodes from page 2 should stay behind the 51–60 range tab")
 	}
 	img := tt.Image()
 	x := int(current.X + current.W/2)
@@ -654,6 +683,10 @@ func TestPortraitDanmakuSheetLayoutAndDismissal(t *testing.T) {
 	s.svc = app.NewService(nil)
 	tt := ui.NewTester(s.view, 320, 880)
 	tt.SetInsets(48, 0, 34, 0)
+	// Default tab on a multi-episode title is 选集, flat-laid directly without 全部 ›.
+	if !tt.HasText("1") || !tt.HasText("10") || tt.HasText("全部 ›") {
+		t.Fatal("multi-episode portrait player should flat-lay episodes without 全部 ›")
+	}
 	open := func() {
 		t.Helper()
 		if err := tt.Click("弹幕设置"); err != nil {
@@ -661,35 +694,20 @@ func TestPortraitDanmakuSheetLayoutAndDismissal(t *testing.T) {
 		}
 		tt.Advance(320 * time.Millisecond)
 	}
-	before, _ := tt.Find("1")
 	open()
-	first, firstOK := tt.Find("1")
-	heading, headingOK := tt.Find("弹幕匹配")
-	if !firstOK || !headingOK || first != before || first.Y+first.H >= heading.Y ||
-		!tt.HasText("示例影片") || tt.HasText("可选源") || tt.HasText("线路一") {
-		t.Fatalf("the panel should replace sources and lines below the unchanged episode strip: first %+v, heading %+v", first, heading)
-	}
-	if err := tt.Click("全部 ›"); err != nil {
-		t.Fatal(err)
-	}
-	last, lastOK := tt.Find("10")
-	heading, headingOK = tt.Find("弹幕匹配")
-	if !lastOK || !headingOK || last.Y+last.H >= heading.Y {
-		t.Fatalf("the panel should follow the last expanded row of episodes: last %+v, heading %+v", last, heading)
-	}
-	if err := tt.Click("收起 ›"); err != nil {
-		t.Fatal(err)
+	if !tt.HasText("示例影片") || tt.HasText("示例源 A") || tt.HasText("线路一") {
+		t.Fatal("弹幕 tab should replace episodes and sources below the nav strip")
 	}
 	if tt.Focused("片名") || tt.Focused("集数") {
-		t.Fatal("opening the sheet should leave the search fields unfocused")
+		t.Fatal("opening the danmaku tab should leave the search fields unfocused")
 	}
 	prevY := float32(48)
 	for _, label := range []string{
-		"关闭弹幕", "自动匹配中…", "片名", "B站", "稀疏", "大", "不透明度", "0.0s", "防挡字幕",
+		"自动匹配中…", "片名", "B站", "稀疏", "大", "不透明度", "0.0s", "防挡字幕",
 	} {
 		r, ok := tt.Find(label)
 		if !ok || r.Y < prevY || r.Y+r.H > 880-34 || r.X < 16 || r.X+r.W > 320-16 {
-			t.Fatalf("%q should be inside the sheet in prototype order, after %.1f: %+v", label, prevY, r)
+			t.Fatalf("%q should be inside the danmaku pane in order, after %.1f: %+v", label, prevY, r)
 		}
 		prevY = r.Y
 	}
@@ -697,7 +715,7 @@ func TestPortraitDanmakuSheetLayoutAndDismissal(t *testing.T) {
 		t.Fatal(err)
 	}
 	if s.player.dmPrefs.Density != "high" || s.player.panel != panelDanmaku {
-		t.Fatal("choosing a density should apply it and leave the sheet open")
+		t.Fatal("choosing a density should apply it and leave the danmaku tab open")
 	}
 	if err := tt.Click("片名"); err != nil || !tt.Focused("片名") {
 		t.Fatalf("tapping the title field should focus it: %v", err)
@@ -708,24 +726,22 @@ func TestPortraitDanmakuSheetLayoutAndDismissal(t *testing.T) {
 		t.Fatalf("manual search should stay above the keyboard: %+v", r)
 	}
 	tt.SetInsets(48, 0, 34, 0)
-	if err := tt.Click("关闭弹幕"); err != nil || s.player.panel != panelNone {
-		t.Fatalf("close button did not dismiss the sheet: %v", err)
+	if err := tt.Click("片源"); err != nil || s.player.panel != panelNone {
+		t.Fatalf("switching to 片源 tab should leave danmaku: %v", err)
 	}
-	if !tt.HasText("可选源") || !tt.HasText("线路一") || tt.HasText("弹幕匹配") {
-		t.Fatal("dismissing the panel should restore the sources and lines")
+	srcA, okA := tt.Find("示例源 A")
+	line1, okLine := tt.Find("线路一")
+	if !okA || !okLine || srcA.Y >= line1.Y {
+		t.Fatalf("片源 tab should place sources above lines: srcA=%+v line1=%+v", srcA, line1)
 	}
 	open()
 	tt.ClickAt(ui.Point{X: 160, Y: 60})
 	if s.player.panel != panelDanmaku {
-		t.Fatal("the settings sit on the page, so a tap on the picture should leave them open")
+		t.Fatal("tapping the picture should leave the danmaku tab selected")
 	}
-	if err := tt.Click("关闭弹幕"); err != nil || s.player.panel != panelNone {
-		t.Fatal(err)
-	}
-	open()
 	tt.Key(0, ui.KeyBack)
 	if s.player.panel != panelNone {
-		t.Fatal("system back did not dismiss the sheet")
+		t.Fatal("system back did not dismiss the danmaku tab")
 	}
 }
 
@@ -982,7 +998,7 @@ func TestPlayerKeepsEpisodeAndProgressAcrossFullscreen(t *testing.T) {
 	p.vp.Duration = 5 * time.Minute
 	s.player = p
 	tt := ui.NewTester(s.view, 390, 700)
-	if err := tt.Click("倍速"); err != nil || p.rate != 1.25 {
+	if err := tt.Click("1.25x"); err != nil || p.rate != 1.25 {
 		t.Fatalf("portrait speed tap failed: err=%v rate=%v", err, p.rate)
 	}
 	for _, step := range []struct {
@@ -1010,32 +1026,37 @@ func TestPortraitPlayerSpeedCycleAndNarrowLayout(t *testing.T) {
 
 	tt := ui.NewTester(s.view, 320, 700)
 	tt.SetInsets(48, 8, 34, 8)
-	var baseSeek, baseDm, baseRate, baseFS ui.Rect
+	// Portrait video bottom bar keeps only play, seek bar, clock and fullscreen (no danmaku/speed beside fullscreen).
+	if _, hasRate := tt.Find("倍速"); hasRate {
+		t.Fatal("portrait video bar should not put a 倍速 button beside fullscreen")
+	}
+	if tt.HasExactText("弹") {
+		t.Fatal("portrait video bar should not put a 弹 button beside fullscreen")
+	}
+	var baseSeek, baseFS ui.Rect
 	for i, want := range []float64{1, 1.25, 1.5, 2, 0.5, 0.75, 1} {
-		if p.rate != want || p.panel != panelNone || !tt.HasExactText(playerRateText(want)) {
+		if i > 0 {
+			if err := tt.Click(playerRateText(want)); err != nil {
+				t.Fatalf("step %d: click %s: %v", i, playerRateText(want), err)
+			}
+		}
+		if p.rate != want || p.panel != panelNone {
 			t.Fatalf("step %d: rate=%v panel=%d texts=%v", i, p.rate, p.panel, tt.Texts())
 		}
 		play, ok1 := tt.Find("播放")
 		seek, ok2 := tt.Find("播放进度")
 		clock, ok3 := tt.Find("1:23:45/2:34:56")
-		dm, ok4 := tt.Find("弹幕")
-		rate, ok5 := tt.Find("倍速")
-		fs, ok6 := tt.Find("全屏")
-		if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 {
+		fs, ok4 := tt.Find("全屏")
+		if !ok1 || !ok2 || !ok3 || !ok4 {
 			t.Fatalf("step %d: missing portrait controls", i)
 		}
-		if play.X < 8 || fs.X+fs.W > 312 || play.X+play.W > seek.X || seek.X+seek.W > clock.X || clock.X+clock.W > dm.X || dm.X+dm.W > rate.X || rate.X+rate.W > fs.X || rate.H > 36 || seek.W < 40 {
-			t.Fatalf("step %d: bad narrow layout: play=%+v seek=%+v clock=%+v dm=%+v rate=%+v fs=%+v", i, play, seek, clock, dm, rate, fs)
+		if play.X < 8 || fs.X+fs.W > 312 || play.X+play.W > seek.X || seek.X+seek.W > clock.X || clock.X+clock.W > fs.X || seek.W < 80 {
+			t.Fatalf("step %d: bad narrow layout: play=%+v seek=%+v clock=%+v fs=%+v", i, play, seek, clock, fs)
 		}
 		if i == 0 {
-			baseSeek, baseDm, baseRate, baseFS = seek, dm, rate, fs
-		} else if seek != baseSeek || dm != baseDm || rate != baseRate || fs != baseFS {
-			t.Fatalf("step %d: layout shifted at %s: seek=%+v dm=%+v rate=%+v fs=%+v", i, playerRateText(want), seek, dm, rate, fs)
-		}
-		if i < 6 {
-			if err := tt.Click("倍速"); err != nil {
-				t.Fatalf("step %d: click 倍速: %v", i, err)
-			}
+			baseSeek, baseFS = seek, fs
+		} else if seek != baseSeek || fs != baseFS {
+			t.Fatalf("step %d: layout shifted at %s: seek=%+v fs=%+v", i, playerRateText(want), seek, fs)
 		}
 	}
 	dragY := baseSeek.Y + baseSeek.H/2
