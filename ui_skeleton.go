@@ -57,10 +57,46 @@ func skelCWStrip() {
 	})
 }
 
-func skelChoiceChips(count int, width, height, radius float32) {
-	for i := range count {
-		ui.Box().Key(i).Style(s.Width(width), s.Height(height), s.Radius(radius), s.Background(colPlaceholder), s.NoShrink(true))
+// skelEpisodeGrid mirrors the flat 5-column episode grid on the detail
+// and portrait player pages so episodes do not jump when they arrive.
+func skelEpisodeGrid(inset float32) {
+	ui.Box().Style(s.Columns(s.Repeat(episodeMaxColumns, s.Fr(1))), s.Gap(episodeGap), s.Padding(2, inset), s.Width(s.Fill)).Children(func() {
+		for i := range episodeMaxColumns * 2 {
+			ui.Box().Key(i).Style(s.Width(s.Fill), s.Height(detailChipH), s.Radius(12), s.Background(colPlaceholder))
+		}
+	})
+}
+
+// skelSourceRows mirrors the flat vertical source list rows (left name +
+// right latency separated by hairlines) on the detail and player pages.
+func skelSourceRows(padX float32, count int) {
+	nameWidths := []float32{112, 88, 128, 96}
+	ui.Column().Style(s.Width(s.Fill), s.Padding(0, padX)).Children(func() {
+		for i := range count {
+			row := ui.Row().Key(i).Style(s.Width(s.Fill), s.MinHeight(46), s.Padding(9, 2), s.Gap(10), s.Align(s.Center))
+			if i < count-1 {
+				row.Style(s.BorderColor(colLineSoft), s.BorderWidth(0, 0, 1, 0))
+			}
+			row.Children(func() {
+				skelLine(nameWidths[i%len(nameWidths)], 14)
+				ui.Box().Style(s.Grow(1), s.Basis(0))
+				skelLine(38, 11)
+			})
+		}
+	})
+}
+
+// skelLineChips mirrors the wrapped 线路 pill section beneath the source list.
+func skelLineChips(padX float32, showTitle bool) {
+	if showTitle {
+		ui.Text("线路").Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(colFaint), s.Padding(16, padX, 8, padX))
 	}
+	widths := []float32{74, 88, 66}
+	ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8), s.Padding(0, padX)).Children(func() {
+		for i, w := range widths {
+			ui.Box().Key(i).Style(s.Width(w), s.Height(detailChipH), s.Radius(999), s.Background(colPlaceholder), s.NoShrink(true))
+		}
+	})
 }
 
 // skelLiveRows mirrors liveChannelRow cards: wide logo slot + name/now

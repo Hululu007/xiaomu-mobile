@@ -275,6 +275,12 @@ func TestDetailShowsSourceLinesAndEpisodesOnFirstScreen(t *testing.T) {
 	s.detail.loading = true
 	s.refresh()
 	tt.Frame()
+	if !tt.HasText("正在加载线路…") || tt.HasText("线路一") {
+		t.Fatal("loading should show status and hide old lines")
+	}
+	if err := tt.Click("片源"); err != nil {
+		t.Fatalf("switch to 片源 while loading: %v", err)
+	}
 	if !tt.HasText("正在加载线路…") || !tt.HasText("示例源 B") || tt.HasText("线路一") {
 		t.Fatal("switching sources should keep source choices visible while hiding old lines")
 	}
@@ -339,8 +345,14 @@ func TestDiscoveryDetailKeepsCoverAcrossLoadingStages(t *testing.T) {
 	s.refresh()
 	tt.Frame()
 	waitingForLines := tt.Image()
-	if !tt.HasText("正在加载线路…") || !tt.HasText("示例源") || !tt.HasText("选集") {
-		t.Fatal("the first source should replace its placeholder while the line and episode skeletons stay visible")
+	if !tt.HasText("正在加载线路…") || !tt.HasText("选集") || !tt.HasText("片源") {
+		t.Fatal("loading lines should keep the 选集/片源 nav strip and status visible")
+	}
+	if err := tt.Click("片源"); err != nil {
+		t.Fatalf("switch to 片源 during discovery load: %v", err)
+	}
+	if !tt.HasText("示例源") || !tt.HasText("线路") {
+		t.Fatal("the first source should replace its placeholder while the line skeleton stays visible")
 	}
 	d.detail = catalog.Detail{Name: "示例影片", Pic: sourceCover, Sources: []catalog.Source{
 		{Name: "线路一", Episodes: []catalog.Episode{{Name: "第1集"}}},

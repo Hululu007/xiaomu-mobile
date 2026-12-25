@@ -451,19 +451,12 @@ func (s *shell) detailBody(d *detailState) {
 			d.synOpen = !d.synOpen
 		}))
 	}
-	if d.loading {
-		detailEpisodeSkeleton()
-		if len(d.sources) > 0 || d.findingSources {
-			s.detailSourcesBlock(d, true)
-		}
-		return
-	}
 	s.detailLowerSection(d)
 }
 
-// detailLoadingStack mirrors the collapsed page while the title or
-// its sources are still arriving, so the poster and the rows do not
-// jump when the real text shows up.
+// detailLoadingStack mirrors the final Plan B page while the title or
+// its sources are still arriving, so the poster, nav strip and grid/rows
+// stay put when real content arrives.
 func (s *shell) detailLoadingStack(d *detailState) {
 	detailPlaySlot(func() {
 		ui.Box().Style(style.Width(style.Fill), style.Height(detailPlayH), style.Radius(999), style.Background(colPlaceholder))
@@ -478,15 +471,16 @@ func (s *shell) detailLoadingStack(d *detailState) {
 	ui.Box().Style(style.Width(style.Fill), style.Height(detailMoreH), style.Padding(8, 16, 0, 16)).Children(func() {
 		ui.Box().Style(style.Width(72), style.Height(12), style.Radius(4), style.Background(colPlaceholder))
 	})
-	detailEpisodeSkeleton()
-	s.detailSourcesBlock(d, true)
-}
-
-func detailEpisodeSkeleton() {
-	detailSectionRow("选集", detailGap, nil)
-	ui.Row().Style(style.Width(style.Fill), style.Height(detailChipH), style.Gap(8), style.Padding(0, 16)).Children(func() {
-		skelChoiceChips(4, 62, detailChipH, 12)
-	})
+	active := detailTabEpisodes
+	if d.activeTabSet && d.activeTab == detailTabSources {
+		active = detailTabSources
+	}
+	s.detailNavStrip(d, active)
+	if active == detailTabSources {
+		s.detailSourcesBlock(d, false)
+	} else {
+		skelEpisodeGrid(16)
+	}
 }
 
 func detailPlaySlot(body func()) {
@@ -592,12 +586,27 @@ func (s *shell) finishDetailFavorite(key string, write *detailFavoriteWrite, att
 	return false
 }
 
+func (d *detailState) sourceStatusText() string {
+	switch {
+	case d.findingSources && len(d.sources) == 0:
+		return "正在查找片源…"
+	case d.loading:
+		return "正在加载线路…"
+	case d.err != "":
+		return "线路加载失败"
+	case d.findingSources:
+		return fmt.Sprintf("已找到 %d 个源", len(d.sources))
+	default:
+		return ""
+	}
+}
+
 // detailLowerSection renders everything below the synopsis:
-// multi-episode titles use a flat 选集 · 片源 tab strip (no 全部 ›);
-// single-episode titles skip 选集 and show 片源 directly.
+// multi-episode titles (or titles still loading) use a flat 选集 · 片源
+// tab strip (no 全部 ›); single-episode titles skip 选集 and show 片源 directly.
 func (s *shell) detailLowerSection(d *detailState) {
 	eps := d.currentEpisodes()
-	multiEp := len(eps) > 1
+	multiEp := len(eps) > 1 || d.loading
 	hasSources := len(d.sources) > 0 || len(d.detail.Sources) > 1 || d.findingSources
 
 	if !multiEp {
@@ -608,7 +617,11 @@ func (s *shell) detailLowerSection(d *detailState) {
 	}
 	if !hasSources {
 		detailSectionRow("选集", detailGap, nil)
-		s.episodesSection(d)
+		if d.loading {
+			skelEpisodeGrid(16)
+		} else {
+			s.episodesSection(d)
+		}
 		return
 	}
 
@@ -619,6 +632,8 @@ func (s *shell) detailLowerSection(d *detailState) {
 	s.detailNavStrip(d, active)
 	if active == detailTabSources {
 		s.detailSourcesBlock(d, false)
+	} else if d.loading {
+		skelEpisodeGrid(16)
 	} else {
 		s.episodesSection(d)
 	}
@@ -628,10 +643,7 @@ func (s *shell) detailNavStrip(d *detailState, active int) {
 	c := ui.Current()
 	const navPadX, navGap float32 = 16, 24
 	tabs := []int{detailTabEpisodes, detailTabSources}
-	srcMeta := ""
-	if d.findingSources && len(d.sources) == 0 {
-		srcMeta = "查找中"
-	}
+	status := d.sourceStatusText()
 	if d.tabCenters == nil {
 		d.tabCenters = make(map[int]float32, len(tabs))
 	}
@@ -646,9 +658,6 @@ func (s *shell) detailNavStrip(d *detailState, active int) {
 			label = "片源"
 		}
 		w := c.ShapeText(label, style.Of(style.FontSize(15), style.FontWeight(style.Bold)), 0).Width + 4
-		if tab == detailTabSources && srcMeta != "" {
-			w += 5 + c.ShapeText(srcMeta, style.Of(style.FontSize(11.5), style.FontWeight(style.Bold)), 0).Width
-		}
 		d.tabCenters[tab] = cursor + w/2
 		cursor += w
 		fmt.Fprintf(&sigBuf, "%d:%.0f|", tab, w)
@@ -676,19 +685,12 @@ func (s *shell) detailNavStrip(d *detailState, active int) {
 					fg = colText
 					size = 15
 				}
-				item := ui.Row().Style(style.Height(42), style.Padding(0, 2), style.Align(style.Center), style.Gap(5), style.NoShrink(true)).
+				item := ui.Row().Style(style.Height(42), style.Padding(0, 2), style.Align(style.Center), style.NoShrink(true)).
 					Role(ui.RoleButton).Label(label)
 				item.Children(func() {
 					txt := ui.Text(label).Style(style.FontSize(size), style.TextColor(fg), style.SingleLine(true))
 					if on {
 						txt.Style(style.FontWeight(style.Bold))
-					}
-					if tab == detailTabSources && srcMeta != "" {
-						metaFG := colFaint
-						if on {
-							metaFG = colMuted
-						}
-						ui.Text(srcMeta).Style(style.FontSize(11.5), style.FontWeight(style.Bold), style.TextColor(metaFG), style.SingleLine(true), style.NoShrink(true))
 					}
 				})
 				item.OnClick(s.action(func() {
@@ -700,6 +702,10 @@ func (s *shell) detailNavStrip(d *detailState, active int) {
 						}
 					}
 				}))
+			}
+			ui.Box().Style(style.Grow(1), style.Basis(0))
+			if status != "" {
+				ui.Text(status).Style(style.FontSize(12), style.TextColor(colMuted), style.SingleLine(true), style.NoShrink(true))
 			}
 		})
 		indBar := ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0), style.Height(4)).PassThrough(true)
@@ -786,30 +792,16 @@ func (s *shell) sourcesSection(d *detailState) {
 // detailSourcesBlock renders a flat vertical list of sources with 线路 chips underneath (no 全部 ›).
 func (s *shell) detailSourcesBlock(d *detailState, showHeading bool) {
 	waitingForSources := d.findingSources && len(d.sources) == 0
-	status := ""
-	switch {
-	case waitingForSources:
-		status = "正在查找片源…"
-	case d.loading:
-		status = "正在加载线路…"
-	case d.err != "":
-		status = "线路加载失败"
-	case d.findingSources:
-		status = fmt.Sprintf("已找到 %d 个源", len(d.sources))
-	}
+	status := d.sourceStatusText()
 	if showHeading {
 		detailSectionRow("片源", detailGap, func() {
 			if status != "" {
 				ui.Text(status).Style(style.FontSize(12), style.TextColor(colMuted))
 			}
 		})
-	} else if status != "" {
-		ui.Text(status).Style(style.FontSize(12), style.TextColor(colMuted), style.Padding(0, 16, 8, 16))
 	}
 	if waitingForSources {
-		ui.Row().Style(style.Width(style.Fill), style.Height(detailChipH), style.Gap(8), style.Padding(0, 16)).Children(func() {
-			skelChoiceChips(3, 72, detailChipH, 999)
-		})
+		skelSourceRows(16, 3)
 	} else if len(d.sources) > 0 {
 		ui.Column().Style(style.Width(style.Fill), style.Padding(0, 16)).Children(func() {
 			for i, src := range d.sources {
@@ -863,7 +855,7 @@ func (s *shell) detailSourcesBlock(d *detailState, showHeading bool) {
 		})
 	}
 	if (waitingForSources || d.loading || d.err != "") && len(d.detail.Sources) != 1 {
-		detailLineSkeleton()
+		skelLineChips(16, true)
 		return
 	}
 	if len(d.detail.Sources) <= 1 {
@@ -893,14 +885,5 @@ func (s *shell) detailSourcesBlock(d *detailState, showHeading bool) {
 				}
 			}))
 		}
-	})
-}
-
-func detailLineSkeleton() {
-	ui.Row().Style(style.Width(style.Fill), style.Height(detailLineHeadH), style.Margin(detailLineGap, 0, 0, 0), style.Padding(0, 16), style.Align(style.Center)).Children(func() {
-		ui.Text("线路").Style(style.FontSize(12), style.TextColor(colMuted))
-	})
-	ui.Row().Style(style.Width(style.Fill), style.Height(detailChipH), style.Gap(8), style.Padding(0, 16)).Children(func() {
-		skelChoiceChips(3, 64, detailChipH, 999)
 	})
 }

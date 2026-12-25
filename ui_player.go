@@ -1941,6 +1941,10 @@ func (s *shell) portraitEpisodesPane(p *playerState) {
 	line, _ := p.currentLine()
 	eps := line.Episodes
 	if len(eps) == 0 {
+		if p.needsSourceDetail && p.opening {
+			skelEpisodeGrid(16)
+			return
+		}
 		ui.Text("这个源没有剧集").Style(style.FontSize(13), style.TextColor(colMuted), style.Padding(4, 16, 0, 16))
 		return
 	}
@@ -2041,7 +2045,13 @@ func (s *shell) sourcesAndLinesList(p *playerState, padX float32) {
 			}
 		})
 	}
-	if p.needsSourceDetail || len(p.detail.Sources) <= 1 {
+	if p.needsSourceDetail {
+		if p.opening {
+			skelLineChips(padX, true)
+		}
+		return
+	}
+	if len(p.detail.Sources) <= 1 {
 		return
 	}
 	topPad := float32(16)
