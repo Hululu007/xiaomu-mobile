@@ -260,6 +260,7 @@ func (d *detailState) isResumeEpisode() bool {
 }
 
 func (s *shell) closeDetail() {
+	s.closeShareDialog()
 	if d := s.detail; d != nil {
 		if d.cancel != nil {
 			d.cancel()
@@ -303,10 +304,16 @@ func (s *shell) detailView() {
 		// The poster runs under the status icons. The fade keeps them
 		// readable without a separate bar.
 		ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Right(0), style.Left(0), style.Height(max(top+44, 88)), ui.GradientFill(topBarGradient)).PassThrough(true)
-		ui.Row().Style(style.Position(style.Absolute), style.Top(top+8), style.Left(left+14)).PassThrough(true).Children(func() {
+		ui.Row().Style(style.Position(style.Absolute), style.Top(top+8), style.Left(left+14), style.Right(right+14), style.Align(style.Center)).PassThrough(true).Children(func() {
 			backControl("返回").OnClick(s.action(func() {
 				s.closeDetail()
 			}))
+			ui.Box().Style(style.Grow(1), style.Basis(0)).PassThrough(true)
+			if strings.TrimSpace(d.detail.Name) != "" || strings.TrimSpace(d.hint) != "" {
+				shareCircleControl(40, "分享").OnClick(s.action(func() {
+					s.openDetailShare()
+				}))
+			}
 		})
 	})
 }

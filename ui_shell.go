@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"image"
 	"runtime"
 	"time"
 
@@ -63,6 +64,11 @@ type shell struct {
 	playbackInactive bool
 	pip              pictureInPicture
 	favoriteWrites   map[string]*detailFavoriteWrite
+
+	share            shareState
+	fetchSharePoster func(context.Context, string) (image.Image, error)
+	copyShareImage   func([]byte) error
+	shareFiles       func(mygo.ShareOptions) error
 }
 
 func newShell(a *app.App) *shell {
@@ -142,6 +148,7 @@ func (s *shell) view() {
 				ui.Shortcut(0, ui.KeyEscape, s.action(s.goBack))
 			}
 			s.page()
+			s.shareModal()
 		})
 		// Fade from the window color once, independent of data and inset
 		// changes. Only the system launch screen draws the centered mark.
@@ -235,7 +242,7 @@ func background(fn func(ctx context.Context)) context.CancelFunc {
 
 // canGoBack reports whether the system back key has somewhere to go.
 func (s *shell) canGoBack() bool {
-	return s.player != nil || s.media != nil || s.scan != nil || s.detail != nil ||
+	return s.share.open || s.player != nil || s.media != nil || s.scan != nil || s.detail != nil ||
 		s.search.open || s.settings.sheet != setSheetNone ||
 		s.settings.panOpen || s.live.importOpen || s.tab != tabHome
 }
@@ -243,6 +250,8 @@ func (s *shell) canGoBack() bool {
 // goBack unwinds one level of UI, innermost first.
 func (s *shell) goBack() {
 	switch {
+	case s.share.open:
+		s.closeShareDialog()
 	case s.player != nil:
 		p := s.player
 		switch {

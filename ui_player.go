@@ -805,6 +805,7 @@ func (p *playerState) updateScreenAwake(awake bool, keepAwake func(string, bool)
 }
 
 func (s *shell) closePlayer() {
+	s.closeShareDialog()
 	p := s.player
 	if p == nil || p.closing {
 		return
@@ -1084,10 +1085,15 @@ func (s *shell) playerStage(p *playerState, fullscreen bool) {
 					}))
 				}
 				if !split {
-					s.playerTitleRow(p, fullscreen, right)
+					titleRight := right
+					if fullscreen && p.panel == panelNone && p.canShare() {
+						titleRight += 44
+					}
+					s.playerTitleRow(p, fullscreen, titleRight)
 				}
 				if p.panel == panelNone {
 					s.playerQualityBadge(p)
+					s.playerShareButton(p, fullscreen)
 				}
 				if fullscreen && !blocked {
 					if !buffering {
@@ -1292,6 +1298,29 @@ func (s *shell) playerTitleRow(p *playerState, fullscreen bool, right float32) {
 	})
 }
 
+func (p *playerState) canShare() bool {
+	return p != nil && !p.live && strings.TrimSpace(p.title) != ""
+}
+
+func (s *shell) playerShareButton(p *playerState, fullscreen bool) {
+	if !p.canShare() {
+		return
+	}
+	c := ui.Current()
+	right := c.SafeArea().Get().Right
+	top := float32(10)
+	if fullscreen {
+		top = landscapeHeaderTop
+	}
+	btn := playerCircleButton(landscapeHeaderSize, "分享", func() {
+		ui.Icon(iconShareSVG).Style(style.Width(16), style.Height(16), style.TextColor(colText)).PassThrough(true)
+	})
+	btn.Style(style.Position(style.Absolute), style.Right(right+14), style.Top(top))
+	btn.OnClick(s.action(func() {
+		s.openPlayerShare()
+	}))
+}
+
 func (s *shell) playerQualityBadge(p *playerState) {
 	c := ui.Current()
 	if p.opening || p.openErr != "" || p.vp.Error != "" {
@@ -1302,7 +1331,11 @@ func (s *shell) playerQualityBadge(p *playerState) {
 		return
 	}
 	right := c.SafeArea().Get().Right
-	ui.Text(label).Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(colText), style.LetterSpacing(0.4), style.Background(style.RGBA(13, 17, 28, 0.55)), style.Radius(6), style.Padding(3, 8), style.Position(style.Absolute), style.Right(right+14), style.Top(12))
+	rightOff := right + 14
+	if p.canShare() {
+		rightOff = right + 56
+	}
+	ui.Text(label).Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(colText), style.LetterSpacing(0.4), style.Background(style.RGBA(13, 17, 28, 0.55)), style.Radius(6), style.Padding(3, 8), style.Position(style.Absolute), style.Right(rightOff), style.Top(16))
 }
 
 // qualityBadge is the real picture class, never the mock's fixed 1080P.
